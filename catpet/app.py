@@ -16,7 +16,8 @@ from .celebration import Celebration
 from .onboarding import Adoption
 from .diary import ACCESSORIES, accessory_for_day, wear_birthday_hat
 from .dialogue import BUSY_THRESHOLD, BUSY_LINES, busy_line
-from .character import PAW_REPLIES, NIGHT_LINES, FEED_LINES, paw_reaction, is_night
+from .character import NIGHT_LINES, FEED_LINES, is_night
+from .task_dialogue import TASK_LINES, task_topic
 
 
 class Companion(QObject):
@@ -36,11 +37,14 @@ class Companion(QObject):
         self.panel = Panel(self.store, self.client)
         self.bubble = Bubble(); self.bubble_deadline = 0; self.bubble_action = False
         self.bubble_protected = False
+        self.bubble_task = None
         self.direction = -1; self.walk_x = 0.0; self.last_frame = time.monotonic()
         self.last_day = date.today(); self.celebration = None; self.closing = False
         self.adoption = None
         self.onboarding_pending = not preview and not self.store.get("adoption_complete", False)
         self.pending_busy_day = None
+        self.pending_task_reactions = []
+        self.last_task_replies = {}
         self.night_pending = is_night(datetime.now().hour)
         if not self.onboarding_pending: self.store.cat_story(date.today().isoformat())
         self.reopen_after_celebration = False
@@ -57,6 +61,7 @@ class Companion(QObject):
         self.panel.reading_changed.connect(self.set_reading)
         self.panel.changed.connect(self.changed)
         self.panel.task_completed.connect(self.completed_task)
+        self.panel.task_saved.connect(lambda task_id: self.queue_task_reaction(task_id, "saved"))
         self.panel.journal_saved.connect(self.saved_journal)
         self.panel.schedule_considered.connect(self.check_busy_schedule)
         self.panel.concern.connect(self.weather_reaction)
@@ -244,6 +249,7 @@ class Companion(QObject):
             return False
         self.bubble.set_text(text); self.bubble_action = actionable
         self.bubble_protected = False
+        self.bubble_task = None
         self.bubble_deadline = time.monotonic()+duration
         self.place_bubble(); self.bubble.show(); self.bubble.raise_(); self.bubble.update()
         return True
@@ -303,6 +309,7 @@ class Companion(QObject):
     def try_busy_dialogue(self):
         target = self.pending_busy_day
         if not target or self.closing or self.onboarding_pending or self.celebration: return
+        if getattr(self, "pending_task_reactions", []): return
         if self.state.asleep or self.drag_in_progress or self.menu_open: return
         if QApplication.activeModalWidget() or QApplication.activePopupWidget(): return
         if self.bubble.isVisible() and time.monotonic() < self.bubble_deadline: return
@@ -326,6 +333,7 @@ class Companion(QObject):
 
     def dialogue_tick(self):
         if self.closing: return
+        if self.pending_task_reactions: self.try_task_reaction()
         if self.pending_busy_day: self.try_busy_dialogue()
         if self.night_pending: self.try_night_greeting()
 
@@ -335,7 +343,7 @@ class Companion(QObject):
             self.night_pending = False
             return
         if self.closing or self.onboarding_pending or self.celebration or self.state.asleep: return
-        if self.drag_in_progress or self.menu_open or self.pending_busy_day: return
+        if self.drag_in_progress or self.menu_open or self.pending_busy_day or getattr(self, "pending_task_reactions", []): return
         if QApplication.activeModalWidget() or QApplication.activePopupWidget(): return
         if self.bubble.isVisible() and time.monotonic() < self.bubble_deadline: return
         if birthday_due(now.date(), self.store.get("birthday_year")) or self.store.due_reminders(now): return
@@ -344,23 +352,62 @@ class Companion(QObject):
             self.store.set("night_greeting_day", now.date().isoformat())
             self.night_pending = False
 
-    def offer_hand(self):
-        if self.onboarding_pending or self.celebration or self.closing: return
-        self.interact()
-        # A new hand invitation is independent of repeated head taps.
-        outcome = paw_reaction(random.random())
-        self.state.tap_count = 0; self.state.last_tap = -100
-        self.state.react("surprised" if outcome == "curious" else "happy" if outcome == "touch" else "idle", time.monotonic(), 3)
-        self.pet.reach(outcome)
-        if outcome == "touch":
-            self.store.remember_event("paw", ref="touch")
-            self.panel.journal.refresh()
-        self.say(random.choice(PAW_REPLIES[outcome]), 5)
-
-    def completed_task(self):
+    def completed_task(self, task_id):
         self.interact()
         self.state.react("happy", time.monotonic(), 2.6)
         self.pet.celebrate_task()
+        self.queue_task_reaction(task_id, "completed")
+
+    def queue_task_reaction(self, task_id, phase):
+        if self.closing or phase not in ("saved", "completed"): return
+        # New actions supersede queued older actions on the same task.
+        self.pending_task_reactions = [r for r in self.pending_task_reactions if r["id"] != task_id]
+        task = self.store.task(task_id)
+        if not task or bool(task["done"]) != (phase == "completed"): return
+        topic = task_topic(task["title"], task["notes"])
+        if not topic or self.store.task_reaction_seen(task_id, phase) == topic: return
+        # Completing the very task the cat is reading can replace its own save
+        # comment immediately, keeping the completion stars and reply together.
+        if phase == "completed" and getattr(self, "bubble_task", None) == (task_id, "saved"):
+            self.bubble.hide()
+        item = {"id": task_id, "phase": phase, "topic": topic, "born": time.monotonic()}
+        self.pending_task_reactions.insert(0, item)
+        # Bound bursts of quick saves; do not speak a long backlog minutes later.
+        self.pending_task_reactions.sort(key=lambda r: r["phase"] != "completed")
+        self.pending_task_reactions = self.pending_task_reactions[:3]
+        self.try_task_reaction()
+
+    def try_task_reaction(self):
+        if self.closing: return
+        while self.pending_task_reactions:
+            item = self.pending_task_reactions[0]
+            task = self.store.task(item["id"])
+            valid = (task and time.monotonic()-item["born"] < 45
+                     and bool(task["done"]) == (item["phase"] == "completed")
+                     and task_topic(task["title"], task["notes"]) == item["topic"]
+                     and self.store.task_reaction_seen(item["id"], item["phase"]) != item["topic"])
+            if valid: break
+            self.pending_task_reactions.pop(0)
+        else: return
+        if self.onboarding_pending or self.celebration or self.state.asleep: return
+        if self.drag_in_progress or self.menu_open: return
+        if QApplication.activeModalWidget() or QApplication.activePopupWidget(): return
+        if self.bubble.isVisible() and time.monotonic() < self.bubble_deadline: return
+        now = datetime.now()
+        if birthday_due(now.date(), self.store.get("birthday_year")): return
+        if self.store.due_reminders(now) or self.meals.next_due(now, self.store.get("meal_reminder_history", [])): return
+        key = (item["topic"], item["phase"])
+        choices = TASK_LINES[item["topic"]][item["phase"]]
+        # Avoid the very same line twice in a row for the same subject/phase.
+        previous = self.last_task_replies.get(key)
+        text = random.choice([line for line in choices if line != previous])
+        if self.say(text, 6.5):
+            self.bubble_protected = True
+            self.last_task_replies[key] = text
+            self.bubble_task = (item["id"], item["phase"])
+            self.store.mark_task_reaction(item["id"], item["phase"], item["topic"])
+            self.pending_task_reactions.pop(0)
+            self.state.react("reading" if item["phase"] == "saved" else "happy", time.monotonic(), 6.5)
 
     def saved_journal(self, reply):
         self.interact()
@@ -498,7 +545,6 @@ class Companion(QObject):
         menu.addAction("打开日程表", self.show_panel)
         menu.addAction("去底边散步", self.to_edge)
         menu.addAction("喂食", self.feed_cat)
-        menu.addAction("伸手", self.offer_hand)
         accessories = menu.addMenu("小饰品")
         self.refresh_accessories(accessories)
         accessories.aboutToShow.connect(lambda: self.refresh_accessories(accessories))

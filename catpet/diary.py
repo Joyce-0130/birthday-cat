@@ -72,8 +72,6 @@ def cat_timeline(store, day):
             text = "纸上的事情少了好几件。我原本打算替人类站岗，结果站成了趴着。应该也算一种支援。"
         elif kind == "fed":
             text = "认真研究了碗底为什么会这么干净。研究到一半想起来，是我刚才舔的。这个发现先不发表。"
-        elif kind == "paw" and event["ref"] == "touch":
-            text = "把爪子放进人类手里试了一下。没有饼干，也没有别的东西。不过这样待一小会儿，好像也可以。"
         else:
             continue
         thoughts.append({"at": event["occurred_at"], "kind": kind, "text": text, "order": event["sequence"]})

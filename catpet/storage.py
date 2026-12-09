@@ -33,6 +33,9 @@ class Store:
               day TEXT NOT NULL, kind TEXT NOT NULL, ref TEXT NOT NULL DEFAULT '',
               occurred_at TEXT, detail TEXT NOT NULL DEFAULT '',
               PRIMARY KEY(day, kind, ref));
+            CREATE TABLE IF NOT EXISTS task_reactions (
+              task_id INTEGER NOT NULL, phase TEXT NOT NULL, topic TEXT NOT NULL,
+              PRIMARY KEY(task_id, phase));
         ''')
         # Additive migration: pre-v4.1 events genuinely have no recorded time.
         # Leave NULL rather than inventing a timestamp or changing old stories.
@@ -75,6 +78,18 @@ class Store:
         query = "SELECT * FROM tasks" + where + " ORDER BY done, important DESC, due IS NULL, due, id DESC"
         return [dict(r) for r in self.db.execute(query, (day,) if day else ())]
 
+    def task(self, task_id):
+        row = self.db.execute("SELECT * FROM tasks WHERE id=?", (task_id,)).fetchone()
+        return dict(row) if row else None
+
+    def task_reaction_seen(self, task_id, phase):
+        row = self.db.execute("SELECT topic FROM task_reactions WHERE task_id=? AND phase=?", (task_id, phase)).fetchone()
+        return row[0] if row else None
+
+    def mark_task_reaction(self, task_id, phase, topic):
+        with self.db:
+            self.db.execute("INSERT OR REPLACE INTO task_reactions VALUES(?,?,?)", (task_id, phase, topic))
+
     def complete(self, task_id, done):
         with self.db:
             row = self.db.execute("SELECT done FROM tasks WHERE id=?", (task_id,)).fetchone()
@@ -87,12 +102,14 @@ class Store:
                                 (now.date().isoformat(), "task", str(task_id), now.isoformat(timespec="microseconds")))
             else:
                 self.db.execute("DELETE FROM daily_events WHERE kind='task' AND ref=?", (str(task_id),))
+                self.db.execute("DELETE FROM task_reactions WHERE task_id=? AND phase='completed'", (task_id,))
             return bool(done)
 
     def delete(self, task_id):
         with self.db:
             self.db.execute("DELETE FROM tasks WHERE id=?", (task_id,))
             self.db.execute("DELETE FROM daily_events WHERE kind='task' AND ref=?", (str(task_id),))
+            self.db.execute("DELETE FROM task_reactions WHERE task_id=?", (task_id,))
 
     def save_entry(self, body, mood="", entry_id=None):
         from .diary import MOODS

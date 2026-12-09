@@ -5,7 +5,7 @@ from pathlib import Path
 from PySide6.QtCore import Qt, QPoint, QRect, QRectF, Signal
 from PySide6.QtGui import QPixmap, QPainter, QColor, QFont, QRegion, QTransform, QFontMetrics, QPolygon, QPen, QBitmap
 from PySide6.QtWidgets import QWidget, QApplication
-from .decorations import draw_accessory, draw_completion, draw_paw_visit
+from .decorations import draw_accessory, draw_completion
 
 
 class Sprites:
@@ -126,8 +126,6 @@ class PetWidget(QWidget):
         self.flowers = []
         self.snack_started = None
         self.completion_started = None
-        self.paw_started = None
-        self.paw_outcome = "touch"
         self.accessory = "none"
         self.setCursor(Qt.CursorShape.OpenHandCursor)
 
@@ -168,11 +166,6 @@ class PetWidget(QWidget):
         self.completion_started = time.monotonic()
         self.update()
 
-    def reach(self, outcome):
-        self.paw_outcome = outcome
-        self.paw_started = time.monotonic()
-        self.update()
-
     def wear(self, accessory):
         self.accessory = accessory
         self.last_mask = None
@@ -187,11 +180,6 @@ class PetWidget(QWidget):
         key = (name, self.right, x, y, self.sprites.size, self.visual == "sleep")
         region = QRegion(pix.mask()).translated(x, y)
         region |= draw_accessory(painter, self.accessory, pix, x, y, name, self.right, self.sprites.size)
-        reaching = self.paw_started is not None and now-self.paw_started < 3
-        if reaching:
-            region |= draw_paw_visit(painter, self.paw_outcome, now-self.paw_started, self.height(), self.sprites.size)
-        else:
-            self.paw_started = None
         completing = self.completion_started is not None and now-self.completion_started < 2.6
         if completing:
             region |= draw_completion(painter, now-self.completion_started, self.width(), self.height(), self.sprites.size, self.sprites.body_height)
@@ -229,12 +217,11 @@ class PetWidget(QWidget):
             center=QColor("#fff1b9"); center.setAlpha(c.alpha()); painter.setBrush(center)
             painter.drawRect(fx-2,fy-2,5,5)
             region |= QRegion(fx-8,fy-8,17,17)
-        if key != self.last_mask or self.flowers or getattr(self,"had_flowers",False) or feeding or getattr(self,"had_snack",False) or completing or getattr(self,"had_completion",False) or reaching or getattr(self,"had_paw",False):
+        if key != self.last_mask or self.flowers or getattr(self,"had_flowers",False) or feeding or getattr(self,"had_snack",False) or completing or getattr(self,"had_completion",False):
             self.setMask(region); self.last_mask=key
         self.had_flowers = bool(self.flowers)
         self.had_snack = feeding
         self.had_completion = completing
-        self.had_paw = reaching
         if self.visual == "sleep":
             for i in range(3):
                 fraction = (self.phase * 0.45 + i / 3) % 1

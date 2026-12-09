@@ -30,12 +30,6 @@ STORY_ARCS = (
     ),
 )
 
-PAW_REPLIES = {
-    "touch": ("碰一下。\n就一下哦。", "爪。\n……借你一小会儿。", "(=^.^=)\n碰到了。"),
-    "curious": ("嗯？这是握手，\n还是在等我发饼干？", "手里没有东西？\n那我再看一眼。"),
-    "withdraw": ("爪爪今天想待在这里。\n你可以摸摸头。", "先欠着这次握手。\n本喵正在保存体力。"),
-}
-
 NIGHT_LINES = (
     "你也还醒着呀。\n本喵刚才是在\n闭眼思考。",
     "夜间巡视员到岗。\n如果没动静，\n可能是巡视员睡着了。",
@@ -46,10 +40,6 @@ FEED_LINES = (
     "本喵检查一下。\n……检查完了，真好吃。\n(= ^w^ =)  [___]",
     "这口归猫猫研究所。\n研究方式：吃掉。\n(= ^o^ =)  [___]",
 )
-
-
-def paw_reaction(roll):
-    return "touch" if roll < .5 else "curious" if roll < .8 else "withdraw"
 
 
 def is_night(hour):

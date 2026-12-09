@@ -7,7 +7,7 @@ from types import SimpleNamespace, MethodType
 from unittest.mock import MagicMock, patch
 from catpet.storage import Store
 from catpet.diary import cat_note, cat_timeline, REPLIES
-from catpet.character import STORY_ARCS, PAW_REPLIES, is_night, paw_reaction
+from catpet.character import STORY_ARCS, is_night
 from catpet.app import Companion
 from catpet.core import PetState, MealScheduler
 
@@ -70,22 +70,11 @@ class CharacterTests(unittest.TestCase):
         self.assertEqual(len(items),2);self.assertEqual(items[1]['at'][11:16],'10:00')
         self.assertIn('站成了趴着',items[1]['text'])
 
-    def test_hand_reactions_have_three_outcomes_without_new_scores(self):
-        c=self.controller()
-        with patch('catpet.storage.datetime') as clock:
-            clock.now.return_value=datetime(2026,10,17,8)
-            for roll,outcome in ((.1,'touch'),(.6,'curious'),(.9,'withdraw')):
-                with patch('catpet.app.random.random',return_value=roll):Companion.offer_hand(c)
-                self.assertEqual(c.pet.reach.call_args.args[0],outcome)
-                self.assertIn(c.say.call_args.args[0],PAW_REPLIES[outcome])
+    def test_removed_hand_feature_does_not_reappear_through_legacy_diary_events(self):
+        self.store.remember_event('paw',self.day,'touch',at=datetime(2026,10,17,10))
+        self.assertEqual(len(cat_timeline(self.store,self.day)),1)
+        self.assertFalse(hasattr(Companion,'offer_hand'))
         self.assertEqual(len(self.store.events(self.day)),1)
-        self.assertEqual(self.store.db.execute('SELECT count(*) FROM settings').fetchone()[0],0)
-        self.assertEqual(paw_reaction(.5),'curious');self.assertEqual(paw_reaction(.8),'withdraw')
-
-    def test_hand_cannot_interrupt_onboarding_or_celebration(self):
-        c=self.controller();c.onboarding_pending=True;Companion.offer_hand(c)
-        c.onboarding_pending=False;c.celebration=object();Companion.offer_hand(c)
-        c.pet.reach.assert_not_called();self.assertEqual(self.store.events(self.day),[])
 
     def test_night_greeting_waits_for_other_bubbles_and_only_speaks_once(self):
         c=self.controller()

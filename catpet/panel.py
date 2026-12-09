@@ -249,7 +249,8 @@ class Panel(QWidget):
     edge_requested = Signal()
     rename_requested = Signal()
     changed = Signal()
-    task_completed = Signal()
+    task_completed = Signal(int)
+    task_saved = Signal(int)
     journal_saved = Signal(str)
     schedule_considered = Signal(str)
     reading_changed = Signal(bool)
@@ -592,7 +593,7 @@ class Panel(QWidget):
         completed = self.store.complete(task_id, done)
         self.refresh()
         self.changed.emit()
-        if completed: self.task_completed.emit()
+        if completed: self.task_completed.emit(task_id)
         if not done:
             task = next((task for task in self.store.tasks() if task["id"] == task_id), None)
             if task: self.schedule_considered.emit(task["due"][:10] if task["due"] else datetime.now().date().isoformat())
@@ -635,7 +636,7 @@ class Panel(QWidget):
     def save_task(self):
         data = self.form_data()
         try:
-            self.store.save_task(**data, task_id=self.edit_id)
+            task_id = self.store.save_task(**data, task_id=self.edit_id)
         except ValueError as exc:
             self.form_error.setText(str(exc))
             self.form_error.show()
@@ -645,6 +646,7 @@ class Panel(QWidget):
         self.task_stack.setCurrentIndex(0)
         self.refresh()
         self.changed.emit()
+        self.task_saved.emit(task_id)
         self.schedule_considered.emit(data["due"][:10] if data["due"] else datetime.now().date().isoformat())
 
     def cancel_edit(self):
