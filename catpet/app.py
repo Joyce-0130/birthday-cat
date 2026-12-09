@@ -1,0 +1,299 @@
+import random
+import sys
+import time
+from datetime import datetime, date
+from pathlib import Path
+from PySide6.QtCore import Qt, QObject, QEvent, QTimer, QPoint, QRect
+from PySide6.QtGui import QIcon, QDesktopServices
+from PySide6.QtWidgets import QApplication, QSystemTrayIcon, QMenu, QInputDialog, QWidget
+from PySide6.QtCore import QUrl
+from .core import PetState, HAPPY_TEXT, ANNOYED_TEXT, birthday_due
+from .storage import Store, data_directory
+from .weather import WeatherClient
+from .panel import Panel
+from .pet import Sprites, PetWidget, Bubble
+from .celebration import Celebration
+
+
+class Companion(QObject):
+    def __init__(self, app, asset_dir=None, data_dir=None, preview=False):
+        super().__init__()
+        self.app = app
+        self.data_dir = Path(data_dir) if data_dir else data_directory()
+        self.store = Store(self.data_dir / "cat.sqlite3")
+        self.state = PetState(last_interaction=time.monotonic())
+        self.client = WeatherClient(self)
+        if asset_dir is None:
+            asset_dir = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent.parent)) / "assets"
+        self.sprites = Sprites(Path(asset_dir), self.store.get("cat_size", 190))
+        self.pet = PetWidget(self.sprites)
+        self.panel = Panel(self.store, self.client)
+        self.bubble = Bubble(); self.bubble_deadline = 0; self.bubble_action = False
+        self.direction = -1; self.walk_x = 0.0; self.last_frame = time.monotonic()
+        self.last_day = date.today(); self.celebration = None; self.closing = False
+        self.drag_in_progress = False; self.menu_open = False
+        self.icon = QIcon(self.sprites.get("idle")); self.pet.setWindowIcon(self.icon); self.panel.setWindowIcon(self.icon)
+        self.pet.tapped.connect(self.tap)
+        self.pet.drag_started.connect(self.drag_start)
+        self.pet.dropped.connect(self.drop)
+        self.pet.context_requested.connect(self.context_menu)
+        self.pet.moved.connect(self.place_bubble)
+        self.panel.hide_requested.connect(self.manual_sleep)
+        self.panel.edge_requested.connect(self.to_edge)
+        self.panel.birthday_requested.connect(lambda: self.birthday(True))
+        self.panel.reading_changed.connect(self.set_reading)
+        self.panel.changed.connect(self.changed)
+        self.panel.concern.connect(self.weather_reaction)
+        self.panel.weather_selected.connect(lambda _: self.interact())
+        self.bubble.activated.connect(self.bubble_click)
+        self.make_tray()
+        self.app.installEventFilter(self)
+        self.app.screenRemoved.connect(lambda _: QTimer.singleShot(100, self.ensure_on_screen))
+        self.app.screenAdded.connect(self.connect_screen)
+        for screen in self.app.screens(): self.connect_screen(screen)
+        self.restore_position()
+        self.pet.show()
+        if self.state.mode == "center": self.show_panel()
+        self.timer = QTimer(self); self.timer.timeout.connect(self.tick); self.timer.start(33)
+        self.reminder_timer = QTimer(self); self.reminder_timer.timeout.connect(self.check_reminders); self.reminder_timer.start(15000)
+        self.calendar_timer = QTimer(self); self.calendar_timer.timeout.connect(self.check_date); self.calendar_timer.start(10000)
+        if not preview:
+            QTimer.singleShot(1200, self.check_date)
+            QTimer.singleShot(2000, self.check_reminders)
+
+    def connect_screen(self, screen):
+        screen.geometryChanged.connect(lambda _: self.ensure_on_screen())
+        screen.availableGeometryChanged.connect(lambda _: self.ensure_on_screen())
+
+    def screen(self):
+        return self.app.screenAt(self.pet.geometry().center()) or self.app.primaryScreen()
+
+    def edge_rect(self):
+        screen = self.screen()
+        return screen.availableGeometry() if self.store.get("above_taskbar", False) else screen.geometry()
+
+    def interact(self):
+        self.state.interact(time.monotonic())
+
+    def eventFilter(self, obj, event):
+        if event.type() in (QEvent.Type.KeyPress, QEvent.Type.MouseButtonPress, QEvent.Type.Wheel, QEvent.Type.InputMethod):
+            # The application filter only sees our own widgets, including date popups.
+            if isinstance(obj, QWidget):
+                self.interact()
+        return False
+
+    def restore_position(self):
+        saved = self.store.get("position")
+        if saved and saved.get("mode") in ("center", "edge"):
+            self.pet.move(int(saved["x"]), int(saved["y"]))
+            self.state.set_mode(saved["mode"], time.monotonic()); self.ensure_on_screen()
+        else:
+            rect = self.app.primaryScreen().availableGeometry()
+            x = rect.center().x() - (self.pet.width()+self.panel.width()+18)//2
+            y = rect.center().y() + 70
+            self.pet.move(x, min(y, rect.bottom()-self.pet.height()-100))
+            self.clamp_pet(rect)
+        self.walk_x = float(self.pet.x())
+
+    def clamp_pet(self, rect):
+        x = min(max(self.pet.x(), rect.left()), max(rect.left(), rect.right()-self.pet.width()+1))
+        y = min(max(self.pet.y(), rect.top()), max(rect.top(), rect.bottom()-self.pet.height()+1))
+        self.pet.move(x,y)
+
+    def ensure_on_screen(self):
+        if self.closing: return
+        if not any(s.geometry().intersects(self.pet.geometry()) for s in self.app.screens()):
+            r = self.app.primaryScreen().availableGeometry(); self.pet.move(r.center()-self.pet.rect().center())
+        if self.state.mode == "edge": self.snap_edge()
+        else: self.clamp_pet(self.screen().availableGeometry())
+        if self.panel.isVisible(): self.place_panel()
+
+    def save_position(self):
+        self.store.set("position", {"x":self.pet.x(), "y":self.pet.y(), "mode":self.state.mode})
+
+    def snap_edge(self):
+        r = self.edge_rect(); self.clamp_pet(r)
+        self.pet.move(self.pet.x(), r.bottom()-self.pet.height()+1)
+        self.walk_x = float(self.pet.x())
+
+    def drag_start(self):
+        self.drag_in_progress = True; self.interact(); self.panel.hide(); self.bubble.hide()
+        self.state.reading = False
+
+    def drop(self):
+        self.drag_in_progress = False
+        rect = self.edge_rect()
+        # The feet, not the transparent top margin, determine docking.
+        if self.pet.geometry().bottom() >= rect.bottom() - 58:
+            self.state.set_mode("edge", time.monotonic()); self.panel.hide(); self.snap_edge()
+        else:
+            self.state.set_mode("center", time.monotonic()); self.clamp_pet(self.screen().availableGeometry()); self.show_panel()
+        self.save_position()
+
+    def to_edge(self):
+        self.state.set_mode("edge", time.monotonic()); self.panel.hide(); self.bubble.hide(); self.snap_edge(); self.save_position()
+
+    def to_center(self):
+        rect = self.screen().availableGeometry()
+        self.state.set_mode("center", time.monotonic())
+        self.pet.move(rect.center().x()-(self.pet.width()+self.panel.width()+18)//2, rect.center().y()+40)
+        self.clamp_pet(rect); self.show_panel(); self.save_position()
+
+    def show_panel(self):
+        if self.state.mode == "edge":
+            self.to_center(); return
+        self.interact(); self.place_panel(); self.panel.show(); self.panel.raise_(); self.panel.emit_reading()
+
+    def place_panel(self):
+        r = self.screen().availableGeometry()
+        x = self.pet.geometry().right()+14
+        if x+self.panel.width()>r.right(): x = self.pet.x()-self.panel.width()-14
+        x = max(r.left(), min(x, r.right()-self.panel.width()+1))
+        y = self.pet.geometry().bottom()-self.panel.height()+1
+        y = max(r.top(), min(y, r.bottom()-self.panel.height()+1))
+        self.panel.move(x,y)
+
+    def manual_sleep(self):
+        self.panel.hide(); self.bubble.hide(); self.state.asleep = True; self.state.reading = False
+
+    def set_reading(self, value):
+        self.state.reading = value and self.panel.isVisible()
+
+    def tap(self):
+        result = self.state.tap(time.monotonic())
+        if self.state.mode == "center" and not self.panel.isVisible(): self.show_panel()
+        if result == "annoyed": self.say(random.choice(ANNOYED_TEXT), 4)
+        elif random.random() < .40: self.say(random.choice(HAPPY_TEXT), 2.4)
+
+    def say(self, text, duration=5, actionable=False):
+        self.bubble.text = text; self.bubble_action = actionable
+        self.bubble.setFixedHeight(112 if len(text)>45 else 82)
+        self.bubble_deadline = time.monotonic()+duration
+        self.place_bubble(); self.bubble.show(); self.bubble.raise_(); self.bubble.update()
+
+    def place_bubble(self):
+        r = self.screen().availableGeometry()
+        _,_,sprite_y,_ = self.pet.frame()
+        x = self.pet.x() + (self.pet.width()-self.bubble.width())//2
+        y = self.pet.y()+sprite_y-self.bubble.height()-8
+        self.bubble.move(max(r.left(), min(x,r.right()-self.bubble.width()+1)), max(r.top(),y))
+
+    def bubble_click(self):
+        if self.bubble_action:
+            self.show_panel(); self.panel.tabs.setCurrentIndex(0); self.panel.task_stack.setCurrentIndex(0)
+        else: self.tap()
+        self.bubble.hide()
+
+    def tick(self):
+        now = time.monotonic(); dt = min(.1,now-self.last_frame); self.last_frame = now
+        if self.drag_in_progress or self.menu_open or QApplication.activeModalWidget() or self.celebration:
+            self.state.last_interaction = now
+        elif self.state.tick(now):
+            self.panel.hide(); self.bubble.hide()
+        visual = self.state.visual(now)
+        if visual == "walk" and not self.drag_in_progress and self.pet.press_pos is None and not self.menu_open and not self.celebration:
+            rect = self.edge_rect()
+            self.walk_x += self.direction * 26 * dt
+            left, right = rect.left(), max(rect.left(), rect.right()-self.pet.width()+1)
+            if self.walk_x <= left: self.walk_x = float(left); self.direction = 1
+            if self.walk_x >= right: self.walk_x = float(right); self.direction = -1
+            self.pet.move(round(self.walk_x), rect.bottom()-self.pet.height()+1)
+        if self.drag_in_progress: visual = "idle"
+        self.pet.set_frame(visual, now, self.direction > 0)
+        if self.bubble.isVisible():
+            if now > self.bubble_deadline: self.bubble.hide()
+            else: self.place_bubble()
+
+    def changed(self):
+        self.interact(); self.panel.notice.hide(); self.state.react("happy", time.monotonic(), 1)
+
+    def check_reminders(self):
+        due = self.store.due_reminders(datetime.now())
+        if not due: return
+        text = "到时间啦：" + due[0]["title"][:55]
+        if len(due)>1: text += f"（另有 {len(due)-1} 件）"
+        self.panel.notice.setText(text); self.panel.notice.show()
+        self.interact(); self.state.react("worried",time.monotonic(),10)
+        self.say(text+"\n点击查看待办", 15, True)
+        if self.tray.isVisible(): self.tray.showMessage("猫猫提醒你", text, QSystemTrayIcon.MessageIcon.Information, 10000)
+        self.store.mark_notified([t["id"] for t in due]); self.panel.refresh()
+
+    def weather_reaction(self, message):
+        self.interact()
+        self.state.react("worried" if message else "happy",time.monotonic(),9 if message else 2)
+        if message: self.say(message,8)
+
+    def check_date(self):
+        today = date.today()
+        if today != self.last_day:
+            self.last_day = today; self.panel.refresh()
+        if birthday_due(today, self.store.get("birthday_year")):
+            self.birthday(False)
+
+    def birthday(self, preview=False):
+        if self.celebration: self.celebration.raise_(); return
+        self.interact(); self.state.react("birthday",time.monotonic(),14)
+        self.celebration = Celebration(self.screen().availableGeometry(), self.sprites.get("birthday"),
+                                       self.store.get("recipient", ""), self.birthday_closed)
+        self.celebration.show(); self.celebration.raise_(); self.celebration.activateWindow()
+        if not preview: self.store.set("birthday_year",date.today().year)
+
+    def birthday_closed(self):
+        self.celebration = None; self.interact(); self.state.reaction_until = 0
+
+    def make_tray(self):
+        self.tray = QSystemTrayIcon(self.icon,self)
+        self.tray.setToolTip("生日猫猫 · 双击打开小日子")
+        self.tray_menu = self.build_menu(); self.tray.setContextMenu(self.tray_menu)
+        self.tray.activated.connect(lambda reason: self.show_panel() if reason == QSystemTrayIcon.ActivationReason.DoubleClick else None)
+        self.tray.messageClicked.connect(self.show_panel)
+        self.tray.show()
+
+    def build_menu(self):
+        menu = QMenu(); menu.setStyleSheet("QMenu {background:#fffaf4; color:#64516e; padding:8px;} QMenu::item {padding:7px 18px;} QMenu::item:selected {background:#e9dfee;}")
+        menu.addAction("打开猫猫的小日子", self.show_panel)
+        menu.addAction("去底边散步", self.to_edge)
+        menu.addAction("现在睡一会儿", self.manual_sleep)
+        menu.addSeparator()
+        size_menu = menu.addMenu("猫猫大小")
+        for name, size in (("小小只",145),("刚刚好",190),("大一点",240)):
+            size_menu.addAction(name, lambda s=size: self.resize_pet(s))
+        taskbar = menu.addAction("在任务栏上方散步")
+        taskbar.setCheckable(True); taskbar.setChecked(self.store.get("above_taskbar",False))
+        taskbar.toggled.connect(self.set_taskbar)
+        menu.aboutToShow.connect(lambda: taskbar.setChecked(self.store.get("above_taskbar",False)))
+        menu.addAction("生日祝福称呼…",self.set_recipient)
+        menu.addAction("预览生日烟花",lambda: self.birthday(True))
+        menu.addSeparator()
+        menu.addAction("打开本机数据文件夹",lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.data_dir))))
+        menu.addAction("退出猫猫",self.quit)
+        menu.aboutToShow.connect(self.menu_started)
+        menu.aboutToHide.connect(self.menu_ended)
+        return menu
+
+    def menu_started(self): self.menu_open = True; self.interact()
+    def menu_ended(self): self.menu_open = False; self.interact()
+
+    def context_menu(self, pos):
+        menu = self.build_menu(); menu.exec(pos); menu.deleteLater()
+
+    def resize_pet(self,size):
+        feet = self.pet.geometry().bottom()
+        self.pet.set_size(size); self.pet.move(self.pet.x(), feet-self.pet.height()+1)
+        self.store.set("cat_size",size); self.ensure_on_screen(); self.save_position()
+
+    def set_taskbar(self,value):
+        self.store.set("above_taskbar",value)
+        if self.state.mode == "edge": self.snap_edge()
+
+    def set_recipient(self):
+        value, accepted = QInputDialog.getText(self.panel if self.panel.isVisible() else self.pet,"生日祝福", "想怎么称呼寿星？",text=self.store.get("recipient",""))
+        if accepted: self.store.set("recipient",value.strip()[:30])
+
+    def quit(self):
+        if self.closing: return
+        self.save_position(); self.closing = True
+        self.timer.stop(); self.reminder_timer.stop(); self.calendar_timer.stop()
+        self.tray.hide(); self.panel.hide(); self.pet.hide(); self.bubble.hide()
+        if self.celebration: self.celebration.close()
+        self.store.close(); self.app.quit()
