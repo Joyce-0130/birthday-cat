@@ -58,7 +58,7 @@ class JournalTests(unittest.TestCase):
 
     def test_diary_uses_explicit_mood_and_actual_events_without_required_entries(self):
         today = date.today().isoformat()
-        self.assertEqual(cat_note(self.store, today), self.store.cat_story(today))
+        self.assertIn(self.store.cat_story(today), cat_note(self.store, today))
         entry = self.store.save_entry('', 'tired')
         self.store.remember_event('fed'); self.store.remember_event('fed')
         self.assertEqual(len(self.store.events(today)), 1)

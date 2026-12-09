@@ -251,6 +251,7 @@ class Panel(QWidget):
     changed = Signal()
     task_completed = Signal()
     journal_saved = Signal(str)
+    schedule_considered = Signal(str)
     reading_changed = Signal(bool)
     concern = Signal(str)
     weather_selected = Signal(dict)
@@ -408,6 +409,7 @@ class Panel(QWidget):
         self.day_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         v.addWidget(self.day_scroll, 1)
         self.calendar.selectionChanged.connect(self.refresh_day)
+        self.calendar.selectionChanged.connect(self.consider_calendar)
         self.calendar_scroll = scroll_page(page)
         self.tabs.addTab(self.calendar_scroll, "日历")
 
@@ -504,11 +506,18 @@ class Panel(QWidget):
         self.emit_reading()
         if self.tabs.currentIndex() == 1:
             self.refresh_day()
+            self.consider_calendar()
+        elif self.tabs.currentIndex() == 0:
+            self.schedule_considered.emit(datetime.now().date().isoformat())
         if self.tabs.currentWidget() is self.journal:
             self.journal.refresh()
 
     def emit_reading(self):
         self.reading_changed.emit(self.tabs.currentIndex() in (1, 3) or (self.tabs.currentIndex() == 0 and self.task_stack.currentIndex() == 1))
+
+    def consider_calendar(self):
+        if self.tabs.currentIndex() == 1:
+            self.schedule_considered.emit(self.calendar.selectedDate().toString("yyyy-MM-dd"))
 
     def rows(self, tasks, empty_text):
         content = QWidget()
@@ -584,6 +593,9 @@ class Panel(QWidget):
         self.refresh()
         self.changed.emit()
         if completed: self.task_completed.emit()
+        if not done:
+            task = next((task for task in self.store.tasks() if task["id"] == task_id), None)
+            if task and task["due"]: self.schedule_considered.emit(task["due"][:10])
 
     def new_task(self):
         draft = self.store.get("new_task_draft", {})
@@ -621,8 +633,9 @@ class Panel(QWidget):
         self.store.set("new_task_draft", self.form_data())
 
     def save_task(self):
+        data = self.form_data()
         try:
-            self.store.save_task(**self.form_data(), task_id=self.edit_id)
+            self.store.save_task(**data, task_id=self.edit_id)
         except ValueError as exc:
             self.form_error.setText(str(exc))
             self.form_error.show()
@@ -632,6 +645,7 @@ class Panel(QWidget):
         self.task_stack.setCurrentIndex(0)
         self.refresh()
         self.changed.emit()
+        self.schedule_considered.emit(data["due"][:10] if data["due"] else datetime.now().date().isoformat())
 
     def cancel_edit(self):
         self.task_stack.setCurrentIndex(0)

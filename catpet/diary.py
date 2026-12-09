@@ -51,21 +51,52 @@ def choose_story(day):
     return STORIES[date.fromisoformat(day).toordinal() % len(STORIES)]
 
 
+TASK_NOTES = (
+    "看见你给待办打了勾。我在旁边撒了几颗星星，算是猫爪盖章。",
+    "你划掉了一件事。我也伸了个懒腰，假装刚刚出了力。",
+    "小星星已经就位。这件事的收尾仪式，由本喵负责。",
+)
+
+
+def cat_timeline(store, day):
+    """Chronological observations, not categories. Unknown legacy times stay unknown."""
+    story = store.cat_story(day)
+    items = [{"at": store.cat_story_time(day), "kind": "story", "text": story, "order": 0}]
+    completed = 0
+    for event in store.events(day):
+        kind = event["kind"]
+        if kind == "adopted":
+            text = "今天从一个箱子里探出了头。有人给我取了名字。这个地方，好像可以住下来。"
+        elif kind == "task":
+            text = TASK_NOTES[completed % len(TASK_NOTES)]
+            completed += 1
+        elif kind == "fed":
+            text = "今天收到了一点好吃的。碗已经检查过了，很干净。是我检查的。"
+        elif kind == "busy" and event["detail"]:
+            text = event["detail"]
+        else:
+            continue
+        items.append({"at": event["occurred_at"], "kind": kind, "text": text, "order": event["sequence"]})
+    for entry in store.entries(day):
+        # Preserve the time of the original entry when it is edited; deletion
+        # removes this response as well. Free text is neither copied nor parsed.
+        items.append({"at": entry["created"], "kind": "mood", "order": entry["id"],
+                      "text": REPLIES.get(entry["mood"], REPLIES[""])})
+    items.sort(key=lambda item: (item["at"] is not None, item["at"] or "", item["order"], item["kind"]))
+    return items
+
+
 def cat_note(store, day):
-    paragraphs = [store.cat_story(day)]
-    events = store.events(day)
-    kinds = {e["kind"] for e in events}
-    if "adopted" in kinds:
-        paragraphs.append("今天从一个箱子里探出了头。有人给我取了名字。这个地方，好像可以住下来。")
-    if "task" in kinds:
-        paragraphs.append("看见你给待办打了勾。我在旁边撒了几颗星星，算是猫爪盖章。")
-    if "fed" in kinds:
-        paragraphs.append("今天收到了一点好吃的。碗已经检查过了，很干净。是我检查的。")
-    entries = store.entries(day)
-    if entries:
-        # Never infer emotions from free text or copy private entry text into the cat's page.
-        mood = entries[0]["mood"]
-        paragraphs.append(REPLIES.get(mood, REPLIES[""]))
+    paragraphs = []
+    legacy_heading = False
+    for item in cat_timeline(store, day):
+        if item["at"]:
+            paragraphs.append(item["at"][11:16] + "\n" + item["text"])
+        else:
+            if not legacy_heading:
+                paragraphs.append("此前记录 · 未记录时间")
+                legacy_heading = True
+            paragraphs.append(item["text"])
     return "\n\n".join(paragraphs)
 
 

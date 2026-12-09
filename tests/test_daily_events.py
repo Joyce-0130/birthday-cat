@@ -62,7 +62,7 @@ class ControllerEventTests(unittest.TestCase):
             reopen_after_celebration=False, drag_in_progress=False, menu_open=False,
             bubble_deadline=0, bubble_action=False,
         )
-        for name in ("pet", "panel", "bubble", "tray", "sprites", "screen", "show_panel", "update_name", "check_date", "birthday_closed", "place_bubble", "say"):
+        for name in ("pet", "panel", "bubble", "tray", "sprites", "screen", "show_panel", "update_name", "check_date", "birthday_closed", "place_bubble", "say", "check_busy_schedule"):
             setattr(self.controller, name, MagicMock())
         self.controller.bubble.isVisible.return_value = False
         self.controller.tray.isVisible.return_value = False

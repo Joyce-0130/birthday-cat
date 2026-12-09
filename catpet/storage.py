@@ -28,11 +28,20 @@ class Store:
             CREATE TABLE IF NOT EXISTS journal (
               id INTEGER PRIMARY KEY, mood TEXT NOT NULL DEFAULT '', body TEXT NOT NULL,
               created TEXT NOT NULL, updated TEXT NOT NULL);
-            CREATE TABLE IF NOT EXISTS cat_days (day TEXT PRIMARY KEY, story TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS cat_days (day TEXT PRIMARY KEY, story TEXT NOT NULL, created TEXT);
             CREATE TABLE IF NOT EXISTS daily_events (
               day TEXT NOT NULL, kind TEXT NOT NULL, ref TEXT NOT NULL DEFAULT '',
+              occurred_at TEXT, detail TEXT NOT NULL DEFAULT '',
               PRIMARY KEY(day, kind, ref));
         ''')
+        # Additive migration: pre-v4.1 events genuinely have no recorded time.
+        # Leave NULL rather than inventing a timestamp or changing old stories.
+        for table, column, declaration in (("cat_days", "created", "TEXT"),
+                                            ("daily_events", "occurred_at", "TEXT"),
+                                            ("daily_events", "detail", "TEXT NOT NULL DEFAULT ''")):
+            columns = {r[1] for r in self.db.execute(f"PRAGMA table_info({table})")}
+            if column not in columns:
+                self.db.execute(f"ALTER TABLE {table} ADD COLUMN {column} {declaration}")
         self.db.commit()
 
     def get(self, key, default=None):
@@ -72,8 +81,9 @@ class Store:
                 return False
             self.db.execute("UPDATE tasks SET done=?,notified=0 WHERE id=?", (int(done), task_id))
             if done:
-                self.db.execute("INSERT OR IGNORE INTO daily_events VALUES(?,?,?)",
-                                (datetime.now().date().isoformat(), "task", str(task_id)))
+                now = datetime.now()
+                self.db.execute("INSERT OR IGNORE INTO daily_events(day,kind,ref,occurred_at) VALUES(?,?,?,?)",
+                                (now.date().isoformat(), "task", str(task_id), now.isoformat(timespec="microseconds")))
             else:
                 self.db.execute("DELETE FROM daily_events WHERE kind='task' AND ref=?", (str(task_id),))
             return bool(done)
@@ -92,7 +102,7 @@ class Store:
             raise ValueError("一篇最多 4000 个字，可以分成几篇记。")
         if mood not in MOODS:
             raise ValueError("请选择列表中的心情。")
-        stamp = datetime.now().isoformat(timespec="seconds")
+        stamp = datetime.now().isoformat(timespec="microseconds")
         with self.db:
             if entry_id is None:
                 return self.db.execute("INSERT INTO journal(mood,body,created,updated) VALUES(?,?,?,?)",
@@ -113,26 +123,39 @@ class Store:
             self.db.execute("DELETE FROM journal WHERE id=?", (entry_id,))
             self.db.execute("DELETE FROM settings WHERE key=?", (f"journal_draft:{entry_id}",))
 
-    def remember_event(self, kind, day=None, ref=""):
-        day = day or datetime.now().date().isoformat()
+    def remember_event(self, kind, day=None, ref="", *, at=None, detail=""):
+        now = at or datetime.now()
+        day = day or now.date().isoformat()
+        stamp = now.isoformat(timespec="microseconds") if day == now.date().isoformat() else None
         with self.db:
-            self.db.execute("INSERT OR IGNORE INTO daily_events VALUES(?,?,?)", (day, kind, str(ref)))
+            self.db.execute("INSERT OR IGNORE INTO daily_events(day,kind,ref,occurred_at,detail) VALUES(?,?,?,?,?)",
+                            (day, kind, str(ref), stamp, detail))
 
     def events(self, day):
-        return [dict(r) for r in self.db.execute("SELECT kind,ref FROM daily_events WHERE day=?", (day,))]
+        return [dict(r) for r in self.db.execute(
+            "SELECT kind,ref,occurred_at,detail,rowid AS sequence FROM daily_events WHERE day=? ORDER BY occurred_at IS NOT NULL,occurred_at,rowid", (day,))]
 
-    def cat_story(self, day):
+    def cat_story(self, day, *, at=None):
         from .diary import choose_story
         row = self.db.execute("SELECT story FROM cat_days WHERE day=?", (day,)).fetchone()
         if row:
             return row[0]
         story = choose_story(day)
+        now = at or datetime.now()
+        stamp = now.isoformat(timespec="microseconds") if day == now.date().isoformat() else None
         with self.db:
-            self.db.execute("INSERT INTO cat_days VALUES(?,?)", (day, story))
+            self.db.execute("INSERT INTO cat_days(day,story,created) VALUES(?,?,?)", (day, story, stamp))
         return story
 
+    def cat_story_time(self, day):
+        row = self.db.execute("SELECT created FROM cat_days WHERE day=?", (day,)).fetchone()
+        return row[0] if row else None
+
     def cat_dates(self):
-        return [r[0] for r in self.db.execute("SELECT day FROM cat_days ORDER BY day DESC")]
+        return [r[0] for r in self.db.execute("SELECT day FROM cat_days ORDER BY day")]
+
+    def pending_count(self, day):
+        return self.db.execute("SELECT count(*) FROM tasks WHERE done=0 AND substr(due,1,10)=?", (day,)).fetchone()[0]
 
     def due_reminders(self, now: datetime):
         return [dict(r) for r in self.db.execute(

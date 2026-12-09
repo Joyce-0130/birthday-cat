@@ -1,6 +1,7 @@
 import random
 import sys
 import time
+from uuid import uuid4
 from datetime import datetime, date
 from pathlib import Path
 from PySide6.QtCore import Qt, QObject, QEvent, QTimer, QPoint, QRect
@@ -15,6 +16,7 @@ from .pet import Sprites, PetWidget, Bubble
 from .celebration import Celebration
 from .onboarding import Adoption
 from .diary import ACCESSORIES, accessory_for_day, wear_birthday_hat
+from .dialogue import BUSY_THRESHOLD, BUSY_LINES, busy_line
 
 
 class Companion(QObject):
@@ -31,13 +33,14 @@ class Companion(QObject):
         self.sprites = Sprites(Path(asset_dir), self.store.get("cat_size", 170))
         self.pet = PetWidget(self.sprites)
         self.pet.wear(accessory_for_day(self.store, date.today()))
-        self.store.cat_story(date.today().isoformat())
         self.panel = Panel(self.store, self.client)
         self.bubble = Bubble(); self.bubble_deadline = 0; self.bubble_action = False
         self.direction = -1; self.walk_x = 0.0; self.last_frame = time.monotonic()
         self.last_day = date.today(); self.celebration = None; self.closing = False
         self.adoption = None
         self.onboarding_pending = not preview and not self.store.get("adoption_complete", False)
+        self.pending_busy_day = None
+        if not self.onboarding_pending: self.store.cat_story(date.today().isoformat())
         self.reopen_after_celebration = False
         self.drag_in_progress = False; self.menu_open = False
         self.icon = QIcon(self.sprites.get("idle")); self.pet.setWindowIcon(self.icon); self.panel.setWindowIcon(self.icon)
@@ -53,6 +56,7 @@ class Companion(QObject):
         self.panel.changed.connect(self.changed)
         self.panel.task_completed.connect(self.completed_task)
         self.panel.journal_saved.connect(self.saved_journal)
+        self.panel.schedule_considered.connect(self.check_busy_schedule)
         self.panel.concern.connect(self.weather_reaction)
         self.panel.weather_selected.connect(lambda _: self.interact())
         self.bubble.activated.connect(self.bubble_click)
@@ -89,6 +93,7 @@ class Companion(QObject):
         self.store.set("cat_name", name)
         self.store.set("adoption_complete", True)
         self.store.remember_event("adopted", date.today().isoformat())
+        self.store.cat_story(date.today().isoformat())
         self.onboarding_pending = False; self.adoption = None
         self.update_name(); self.interact()
         if not self.birthday(reopen=True):
@@ -192,6 +197,7 @@ class Companion(QObject):
         if self.state.mode == "edge":
             self.to_center(); return
         self.interact(); self.place_panel(); self.panel.show(); self.panel.raise_(); self.panel.emit_reading()
+        QTimer.singleShot(250, self.check_busy_schedule)
 
     def place_panel(self):
         r = self.screen().availableGeometry()
@@ -229,13 +235,14 @@ class Companion(QObject):
             if random.random() < .35: self.say(random.choice(HAPPY_TEXT), 2.4)
 
     def say(self, text, duration=5, actionable=False):
-        if self.onboarding_pending or self.celebration: return
+        if self.onboarding_pending or self.celebration: return False
         # A playful click/feed must not erase a reminder before it can be read.
         if not actionable and self.bubble_action and self.bubble.isVisible() and time.monotonic() < self.bubble_deadline:
-            return
+            return False
         self.bubble.set_text(text); self.bubble_action = actionable
         self.bubble_deadline = time.monotonic()+duration
         self.place_bubble(); self.bubble.show(); self.bubble.raise_(); self.bubble.update()
+        return True
 
     def place_bubble(self):
         r = self.screen().availableGeometry()
@@ -272,6 +279,44 @@ class Companion(QObject):
 
     def changed(self):
         self.interact(); self.panel.notice.hide(); self.state.react("happy", time.monotonic(), 1)
+        self.panel.journal.refresh()
+
+    def check_busy_schedule(self, day=None):
+        if self.closing: return
+        today = date.today()
+        if self.store.get("busy_dialogue_day") == today.isoformat():
+            self.pending_busy_day = None
+            return
+        target = day or self.pending_busy_day or today.isoformat()
+        if target < today.isoformat() or self.store.pending_count(target) < BUSY_THRESHOLD:
+            self.pending_busy_day = None
+            return
+        self.pending_busy_day = target
+        self.try_busy_dialogue()
+
+    def try_busy_dialogue(self):
+        target = self.pending_busy_day
+        if not target or self.closing or self.onboarding_pending or self.celebration: return
+        if self.state.asleep or self.drag_in_progress or self.menu_open: return
+        if QApplication.activeModalWidget() or QApplication.activePopupWidget(): return
+        if self.bubble.isVisible() and time.monotonic() < self.bubble_deadline: return
+        now = datetime.now()
+        today = date.today()
+        if birthday_due(today, self.store.get("birthday_year")): return
+        if self.store.due_reminders(now): return
+        history = self.store.get("meal_reminder_history", [])
+        if self.meals.next_due(now, history): return
+        count = self.store.pending_count(target)
+        if target < today.isoformat() or count < BUSY_THRESHOLD or self.store.get("busy_dialogue_day") == today.isoformat():
+            self.pending_busy_day = None
+            return
+        text = busy_line(target, count, today, random.randrange(len(BUSY_LINES)))
+        if self.say(text, 8):
+            self.store.set("busy_dialogue_day", today.isoformat())
+            self.store.remember_event("busy", today.isoformat(), target, detail=text)
+            self.pending_busy_day = None
+            self.state.react("reading", time.monotonic(), 8)
+            self.panel.journal.refresh()
 
     def completed_task(self):
         self.interact()
@@ -314,7 +359,8 @@ class Companion(QObject):
         self.state.tap_count = 0; self.state.last_tap = -100
         self.state.react("happy", time.monotonic(), 4)
         self.pet.snack()
-        self.store.remember_event("fed")
+        self.store.remember_event("fed", ref=uuid4().hex)
+        self.panel.journal.refresh()
         self.say(random.choice(FEED_TEXT), 5)
 
     def check_reminders(self):
@@ -328,6 +374,7 @@ class Companion(QObject):
         due = self.store.due_reminders(now)
         if not due:
             self.check_meal_reminder(now)
+            self.check_busy_schedule()
             return
         text = "到时间啦：" + due[0]["title"][:55]
         if len(due)>1: text += f"（另有 {len(due)-1} 件）"

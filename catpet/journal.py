@@ -19,7 +19,7 @@ class Journal(QWidget):
         root.setSpacing(7)
         tabs = QHBoxLayout()
         self.mine_button = button("我的随记", self.show_mine)
-        self.cat_button = button("猫猫手记", self.show_cat)
+        self.cat_button = button("猫猫手记", lambda: self.show_cat())
         self.mine_button.setCheckable(True); self.cat_button.setCheckable(True)
         tabs.addWidget(self.mine_button); tabs.addWidget(self.cat_button)
         root.addLayout(tabs)
@@ -135,7 +135,7 @@ class Journal(QWidget):
             self.store.delete_entry(self.edit_id)
             self.show_mine()
 
-    def show_cat(self):
+    def show_cat(self, reset_scroll=True):
         today = date.today().isoformat()
         self.store.cat_story(today)
         old = self.days.currentData()
@@ -143,17 +143,19 @@ class Journal(QWidget):
         for day in self.store.cat_dates():
             self.days.addItem(day + (" · 今天" if day == today else ""), day)
         index = self.days.findData(old)
+        if index < 0: index = self.days.findData(today)
         self.days.setCurrentIndex(max(0, index)); self.days.blockSignals(False)
-        self.refresh_cat_text()
+        self.refresh_cat_text(reset_scroll=reset_scroll)
         self.stack.setCurrentIndex(2)
         self.mine_button.setChecked(False); self.cat_button.setChecked(True)
 
-    def refresh_cat_text(self, *_):
+    def refresh_cat_text(self, *_, reset_scroll=True):
         if self.days.currentData():
+            previous = self.cat_scroll.verticalScrollBar().value()
             self.cat_text.setText(cat_note(self.store, self.days.currentData()))
-            self.cat_scroll.verticalScrollBar().setValue(0)
+            self.cat_scroll.verticalScrollBar().setValue(0 if reset_scroll else previous)
 
     def refresh(self):
         # Do not touch a partially written entry during timer/date refreshes.
-        if self.stack.currentIndex() == 2: self.show_cat()
+        if self.stack.currentIndex() == 2: self.show_cat(reset_scroll=False)
         elif self.stack.currentIndex() == 0: self.refresh_history()
