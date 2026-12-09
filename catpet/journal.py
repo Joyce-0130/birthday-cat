@@ -135,9 +135,10 @@ class Journal(QWidget):
             self.store.delete_entry(self.edit_id)
             self.show_mine()
 
-    def show_cat(self, reset_scroll=True):
+    def show_cat(self, reset_scroll=True, new_thought=True):
         today = date.today().isoformat()
         self.store.cat_story(today)
+        if new_thought: self.store.maybe_cat_thought(on_open=True)
         old = self.days.currentData()
         self.days.blockSignals(True); self.days.clear()
         for day in self.store.cat_dates():
@@ -157,5 +158,5 @@ class Journal(QWidget):
 
     def refresh(self):
         # Do not touch a partially written entry during timer/date refreshes.
-        if self.stack.currentIndex() == 2: self.show_cat(reset_scroll=False)
+        if self.stack.currentIndex() == 2: self.show_cat(reset_scroll=False, new_thought=False)
         elif self.stack.currentIndex() == 0: self.refresh_history()

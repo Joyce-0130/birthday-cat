@@ -29,6 +29,9 @@ class Store:
               id INTEGER PRIMARY KEY, mood TEXT NOT NULL DEFAULT '', body TEXT NOT NULL,
               created TEXT NOT NULL, updated TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS cat_days (day TEXT PRIMARY KEY, story TEXT NOT NULL, created TEXT, chapter INTEGER);
+            CREATE TABLE IF NOT EXISTS cat_thoughts (
+              id INTEGER PRIMARY KEY, day TEXT NOT NULL, body TEXT NOT NULL, created TEXT NOT NULL);
+            CREATE INDEX IF NOT EXISTS cat_thoughts_day ON cat_thoughts(day, created);
             CREATE TABLE IF NOT EXISTS daily_events (
               day TEXT NOT NULL, kind TEXT NOT NULL, ref TEXT NOT NULL DEFAULT '',
               occurred_at TEXT, detail TEXT NOT NULL DEFAULT '',
@@ -171,6 +174,31 @@ class Store:
     def cat_story_time(self, day):
         row = self.db.execute("SELECT created FROM cat_days WHERE day=?", (day,)).fetchone()
         return row[0] if row else None
+
+    def cat_thoughts(self, day):
+        return [dict(r) for r in self.db.execute(
+            "SELECT id,body,created FROM cat_thoughts WHERE day=? ORDER BY created,id", (day,))]
+
+    def maybe_cat_thought(self, *, at=None, on_open=False):
+        """Append at most one fresh thought, preserving history and restart cadence."""
+        from .diary import THOUGHTS, THOUGHT_INTERVAL_SECONDS, THOUGHTS_PER_DAY
+        now = at or datetime.now()
+        day = now.date().isoformat()
+        self.cat_story(day, at=now)
+        existing = self.cat_thoughts(day)
+        if len(existing) >= THOUGHTS_PER_DAY:
+            return False
+        last = existing[-1]["created"] if existing else self.cat_story_time(day)
+        # An explicit first visit can reveal one thought immediately. Subsequent
+        # clicks, automatic refreshes and restarts all share the same cooldown.
+        if existing or not on_open:
+            if last is None or (now - datetime.fromisoformat(last)).total_seconds() < THOUGHT_INTERVAL_SECONDS:
+                return False
+        with self.db:
+            sequence = self.db.execute("SELECT count(*) FROM cat_thoughts").fetchone()[0]
+            self.db.execute("INSERT INTO cat_thoughts(day,body,created) VALUES(?,?,?)",
+                            (day, THOUGHTS[sequence % len(THOUGHTS)], now.isoformat(timespec="microseconds")))
+        return True
 
     def cat_dates(self):
         return [r[0] for r in self.db.execute("SELECT day FROM cat_days ORDER BY day")]

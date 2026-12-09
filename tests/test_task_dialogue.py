@@ -54,6 +54,7 @@ class TaskReactionTests(unittest.TestCase):
         patch('catpet.storage.datetime').start().now.return_value=datetime(2026,10,17,9)
         patch('catpet.app.QApplication.activeModalWidget',return_value=None).start()
         patch('catpet.app.QApplication.activePopupWidget',return_value=None).start()
+        self.roll = patch('catpet.app.random.random', return_value=1.0).start()
 
     def tearDown(self):
         patch.stopall();self.store.close();self.temp.cleanup()
@@ -164,6 +165,71 @@ class TaskReactionTests(unittest.TestCase):
         self.assertEqual({r['id'] for r in self.c.pending_task_reactions},set(ids[-3:]))
         self.store.complete(ids[0],True);self.c.queue_task_reaction(ids[0],'completed')
         self.assertEqual(self.c.pending_task_reactions[0]['id'],ids[0])
+
+    def test_aura_can_replace_any_completion_reply_but_keeps_stars(self):
+        self.roll.return_value = .249
+        for title in ('买牛奶', 'PY assn'):
+            ident = self.store.save_task(title)
+            self.store.complete(ident, True)
+            self.c.completed_task(ident)
+            self.assertEqual(self.c.say.call_args.args[0], 'aura！！')
+            self.assertEqual(self.store.task_reaction_seen(ident, 'completed'), 'aura')
+        self.assertEqual(self.c.say.call_count, 2)
+        self.assertEqual(self.c.pet.celebrate_task.call_count, 2)
+        self.assertNotIn('aura', cat_note(self.store, '2026-10-17'))
+
+    def test_aura_does_not_roll_on_save_or_failed_completion_and_quiet_roll_is_kept(self):
+        ident = self.store.save_task('买牛奶')
+        self.c.queue_task_reaction(ident, 'saved')
+        self.c.queue_task_reaction(ident, 'completed')
+        self.roll.assert_not_called()
+        self.roll.return_value = .25
+        self.store.complete(ident, True)
+        self.c.completed_task(ident)
+        self.assertEqual(self.store.task_reaction_seen(ident, 'completed'), 'quiet')
+        self.store.close(); self.store = Store(self.path); self.c.store = self.store
+        self.roll.return_value = 0
+        self.c.queue_task_reaction(ident, 'completed')
+        self.roll.assert_called_once()
+        self.c.say.assert_not_called()
+
+    def test_queued_aura_rolls_once_and_obeys_reminder_priority(self):
+        self.roll.return_value = 0
+        ident = self.store.save_task('整理房间')
+        self.store.complete(ident, True)
+        due = self.store.save_task('到点', due='2026-10-17T08:00:00')
+        self.c.completed_task(ident)
+        self.c.queue_task_reaction(ident, 'completed')
+        for _ in range(4): self.c.try_task_reaction()
+        self.roll.assert_called_once(); self.c.say.assert_not_called()
+        self.store.mark_notified([due]); self.c.try_task_reaction()
+        self.c.say.assert_called_once_with('aura！！', 6.5)
+        self.c.try_task_reaction(); self.c.say.assert_called_once()
+
+    def test_aura_marker_survives_restart_but_undo_allows_new_completion(self):
+        self.roll.return_value = 0
+        ident = self.store.save_task('数学')
+        self.store.complete(ident, True); self.c.completed_task(ident)
+        self.store.close(); self.store = Store(self.path); self.c.store = self.store
+        self.c.queue_task_reaction(ident, 'completed')
+        self.roll.assert_called_once(); self.c.say.assert_called_once()
+        self.store.complete(ident, False)
+        self.store.complete(ident, True); self.c.completed_task(ident)
+        self.assertEqual(self.c.say.call_count, 2)
+        self.assertEqual(self.roll.call_count, 2)
+
+    def test_deleted_undone_and_expired_aura_never_appears_later(self):
+        self.roll.return_value = 0
+        for change in ('delete', 'undo', 'expire'):
+            ident = self.store.save_task('整理书架')
+            self.store.complete(ident, True); self.c.menu_open = True
+            self.c.completed_task(ident)
+            if change == 'delete': self.store.delete(ident)
+            elif change == 'undo': self.store.complete(ident, False)
+            else: self.c.pending_task_reactions[0]['born'] -= 46
+            self.c.menu_open = False; self.c.try_task_reaction()
+            self.assertEqual(self.c.pending_task_reactions, [])
+        self.c.say.assert_not_called()
 
 
 if __name__=='__main__':unittest.main()

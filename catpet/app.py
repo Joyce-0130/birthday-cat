@@ -19,6 +19,9 @@ from .dialogue import BUSY_THRESHOLD, BUSY_LINES, busy_line
 from .character import NIGHT_LINES, FEED_LINES, is_night
 from .task_dialogue import TASK_LINES, task_topic
 
+AURA_TEXT = "aura！！"
+AURA_CHANCE = 0.25
+
 
 class Companion(QObject):
     def __init__(self, app, asset_dir=None, data_dir=None, preview=False):
@@ -360,12 +363,23 @@ class Companion(QObject):
 
     def queue_task_reaction(self, task_id, phase):
         if self.closing or phase not in ("saved", "completed"): return
-        # New actions supersede queued older actions on the same task.
-        self.pending_task_reactions = [r for r in self.pending_task_reactions if r["id"] != task_id]
         task = self.store.task(task_id)
         if not task or bool(task["done"]) != (phase == "completed"): return
         topic = task_topic(task["title"], task["notes"])
-        if not topic or self.store.task_reaction_seen(task_id, phase) == topic: return
+        seen = self.store.task_reaction_seen(task_id, phase)
+        if phase == "completed":
+            if seen is not None: return
+            # Roll once for a real completion, not on every queued retry.
+            if any(r["id"] == task_id and r["phase"] == phase for r in self.pending_task_reactions):
+                self.try_task_reaction()
+                return
+            if random.random() < AURA_CHANCE: topic = "aura"
+            if not topic: self.store.mark_task_reaction(task_id, phase, "quiet")
+        elif seen == topic:
+            return
+        # New actions supersede queued older actions on the same task.
+        self.pending_task_reactions = [r for r in self.pending_task_reactions if r["id"] != task_id]
+        if not topic: return
         # Completing the very task the cat is reading can replace its own save
         # comment immediately, keeping the completion stars and reply together.
         if phase == "completed" and getattr(self, "bubble_task", None) == (task_id, "saved"):
@@ -384,7 +398,7 @@ class Companion(QObject):
             task = self.store.task(item["id"])
             valid = (task and time.monotonic()-item["born"] < 45
                      and bool(task["done"]) == (item["phase"] == "completed")
-                     and task_topic(task["title"], task["notes"]) == item["topic"]
+                     and (item["topic"] == "aura" or task_topic(task["title"], task["notes"]) == item["topic"])
                      and self.store.task_reaction_seen(item["id"], item["phase"]) != item["topic"])
             if valid: break
             self.pending_task_reactions.pop(0)
@@ -397,10 +411,13 @@ class Companion(QObject):
         if birthday_due(now.date(), self.store.get("birthday_year")): return
         if self.store.due_reminders(now) or self.meals.next_due(now, self.store.get("meal_reminder_history", [])): return
         key = (item["topic"], item["phase"])
-        choices = TASK_LINES[item["topic"]][item["phase"]]
-        # Avoid the very same line twice in a row for the same subject/phase.
-        previous = self.last_task_replies.get(key)
-        text = random.choice([line for line in choices if line != previous])
+        if item["topic"] == "aura":
+            text = AURA_TEXT
+        else:
+            choices = TASK_LINES[item["topic"]][item["phase"]]
+            # Avoid the very same line twice in a row for the same subject/phase.
+            previous = self.last_task_replies.get(key)
+            text = random.choice([line for line in choices if line != previous])
         if self.say(text, 6.5):
             self.bubble_protected = True
             self.last_task_replies[key] = text
@@ -502,6 +519,8 @@ class Companion(QObject):
             self.panel.journal.refresh()
         if birthday_due(today, self.store.get("birthday_year")):
             self.birthday()
+        elif self.store.maybe_cat_thought():
+            self.panel.journal.refresh()
 
     def birthday(self, reopen=False):
         # Guard the entry point itself: onboarding and future callers cannot
@@ -543,13 +562,10 @@ class Companion(QObject):
     def build_menu(self):
         menu = QMenu(); menu.setStyleSheet("QMenu {background:#f5faff; color:#365974; padding:8px;} QMenu::item {padding:7px 18px;} QMenu::item:selected {background:#dcecf7;}")
         menu.addAction("打开日程表", self.show_panel)
-        menu.addAction("去底边散步", self.to_edge)
         menu.addAction("喂食", self.feed_cat)
         accessories = menu.addMenu("小饰品")
         self.refresh_accessories(accessories)
         accessories.aboutToShow.connect(lambda: self.refresh_accessories(accessories))
-        menu.addAction("写随记", self.open_journal)
-        menu.addAction("给猫猫改名", self.rename_cat)
         menu.addAction("现在睡一会儿", self.manual_sleep)
         menu.addSeparator()
         size_menu = menu.addMenu("猫猫大小")

@@ -45,6 +45,45 @@ STORIES = (
     "试着站得特别端正。尾巴有自己的想法，只能先随它。",
 )
 
+# Separate from the daily serial: these are the cat's own passing thoughts,
+# never copied from a speech bubble or from the person's private writing.
+THOUGHT_INTERVAL_SECONDS = 5 * 60
+THOUGHTS_PER_DAY = 4
+THOUGHTS = (
+    "刚才想给发呆定个主题。想了半天，主题就叫：刚才想了半天。",
+    "本喵怀疑尾巴有独立的作息。明明我已经坐好了，它还在忙。",
+    "在脑袋里搭了一座小桥。桥那头是枕头，所以工程进行得很顺利。",
+    "试着用左爪写字，字歪了。换右爪也歪。看来问题可能出在字身上。",
+    "想到一个很厉害的问题，决定先眯一会儿再回答。醒来只记得它很厉害。",
+    "耳朵能不能同时听两个方向？做了一下实验。听见的都是安静，结果不太好区分。",
+    "今天想当一只很有条理的猫。先把想法排成一队，它们趁我舔爪子的时候散了。",
+    "如果纸箱里面再放一个纸箱，就是两居室吗？本喵暂时认为是。",
+    "给自己的小星星擦了擦。没有布，用的是想象力。现在亮得很合理。",
+    "我觉得打哈欠应该算伸展运动。嘴巴伸展了，耳朵也往后挪了，参与者很多。",
+    "刚刚在心里画了一条直线。尾巴非要补个弯。好吧，这是合作作品。",
+    "本喵决定研究圆形。爪印是圆的，碗是圆的，睡着的我也差不多。样本很充分。",
+    "想象中开了一家小店，只卖舒服的位置。还没开门，我先把最好的那个占了。",
+    "如果梦也有文件夹，我要单独建一个放鱼。文件夹的名字就叫：不许自动清理。",
+    "给一朵想象中的云剪了个猫耳朵。它现在像我了，就是飘得有点慢。",
+    "试了一下不看尾巴能不能找到它。能。它碰到了我的脚。这算双方合作。",
+    "本喵的研究笔记出现了一个空白。认真看了看，觉得也挺有道理，先留着。",
+    "想给午觉写一份使用说明。第一步是闭眼。后面的步骤暂时没来得及记录。",
+    "在心里数到十，突然觉得九很像一只勾着尾巴的猫。于是从九开始走神了。",
+    "今天想练习藏东西。把一个念头藏得特别好，连我自己也找不到。",
+    "给脑袋里的小屋加了一盏灯。亮度刚好，适合假装在认真读书。",
+    "我发现伸懒腰的时候，前爪和后爪意见不一致。一个往前，一个往后，最后都很满意。",
+    "试图给安静称一下重量。没有秤，不过趴在里面的感觉很轻。",
+    "想做一个自动翻页的机器。后来发现我只想看这一页。项目先放在纸箱里。",
+    "刚刚想起一个笑话。自己笑完以后忘记了，只好在这里记下：很好笑。",
+    "本喵准备学习导航。先把最舒服的位置设为终点。起点也是那里，今天不用出发。",
+    "想象中的小船做好了。船长是我，乘客是尾巴。它没买票，但我决定通融一下。",
+    "拿两个爪印排了一下版。怎么看都像猫走过，这种风格还挺稳定。",
+    "我想给胡须编号。刚排好第一根，其他几根就碰在一起了。先允许它们自由组合。",
+    "今天的一个小发现：不一定要想出结论，光是把耳朵竖起来也很好玩。",
+    "在脑袋里写了一段程序：如果困了，就睡。测试到第一行就结束了。",
+    "本喵刚刚决定要非常认真地休息。为此调整了三次姿势，准备工作相当充分。",
+)
+
 
 def choose_story(day, visits=None):
     from .character import STORY_ARCS
@@ -57,9 +96,11 @@ def choose_story(day, visits=None):
 
 
 def cat_timeline(store, day):
-    """One independent story and at most one personal thought, never a chat log."""
+    """Daily serial, spaced musings, and one event-inspired thought; no chat log."""
     story = store.cat_story(day)
     items = [{"at": store.cat_story_time(day), "kind": "story", "text": story, "order": 0}]
+    for thought in store.cat_thoughts(day):
+        items.append({"at": thought["created"], "kind": "musing", "text": thought["body"], "order": thought["id"]})
     completed = 0
     thoughts = []
     for event in store.events(day):
@@ -77,7 +118,7 @@ def cat_timeline(store, day):
         thoughts.append({"at": event["occurred_at"], "kind": kind, "text": text, "order": event["sequence"]})
     order = lambda item: (item["at"] is not None, item["at"] or "", item["order"], item["kind"])
     # v4.1 chatter is retained in storage for compatibility, but no longer shown.
-    # A single thought keeps this a cat's notebook rather than an activity list.
+    # Limit event summaries; the new musings have an independent time cadence.
     items.extend(sorted(thoughts, key=order)[:1])
     items.sort(key=order)
     return items
