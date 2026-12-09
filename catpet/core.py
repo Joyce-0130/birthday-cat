@@ -2,8 +2,8 @@
 from dataclasses import dataclass
 from datetime import date
 
-HAPPY_TEXT = ["(=^-ω-^=)", "＞𐋣＜", "꜀(^. .^꜀  )꜆੭", "^. .^ ੭", "ᔦ ° ꒳ ° ᔨ ̖́-"]
-ANNOYED_TEXT = ["...₌ᗜ ֊ ᗜ₌", ".../ᐠ - ˕ -マ Ⳋ"]
+HAPPY_TEXT = ["(=^.^=)", "/\\_/\\\n( ^.^ )", "(=^o^=)", "(=^_^=)"]
+ANNOYED_TEXT = ["... (= -.- =)", "/\\_/\\\n( -.- ) ..."]
 
 
 @dataclass
@@ -63,11 +63,11 @@ def birthday_due(today: date, celebrated_year: int | None) -> bool:
 
 def weather_concern(temperature: float, code: int, precipitation: float = 0) -> str:
     if code in (65, 67, 82, 95, 96, 99) or precipitation >= 10:
-        return "外面有强降雨或雷雨，出门记得带伞。"
+        return "有强降雨或雷雨。"
     if temperature >= 35:
-        return "今天好热，记得喝水、找阴凉处休息。"
+        return "高温，注意补水。"
     if temperature <= 5:
-        return "今天有点冷，出门多穿一件。"
+        return "低温，注意保暖。"
     return ""
 
 

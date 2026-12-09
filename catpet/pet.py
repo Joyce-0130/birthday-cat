@@ -1,12 +1,14 @@
 import math
+import random
+import time
 from pathlib import Path
 from PySide6.QtCore import Qt, QPoint, QRect, QRectF, Signal
-from PySide6.QtGui import QPixmap, QPainter, QColor, QFont, QRegion, QTransform
+from PySide6.QtGui import QPixmap, QPainter, QColor, QFont, QRegion, QTransform, QFontMetrics, QPolygon, QPen
 from PySide6.QtWidgets import QWidget, QApplication
 
 
 class Sprites:
-    def __init__(self, folder: Path, size=210):
+    def __init__(self, folder: Path, size=170):
         atlas = QPixmap(str(folder / "atlas.png"))
         if atlas.isNull(): raise RuntimeError("缺少猫猫素材 assets/atlas.png")
         # Hand-verified cell regions of the generated atlas (1774 x 887).
@@ -21,19 +23,29 @@ class Sprites:
             pix = atlas.copy(*rect)
             bounds = QRegion(pix.mask()).boundingRect()
             self.originals[name] = pix.copy(bounds)
-        for name in ("happy", "blink", "annoyed"):
-            pix = QPixmap(str(folder / (name + ".png")))
-            if pix.isNull(): raise RuntimeError("缺少猫猫表情：" + name)
+        expressions = QPixmap(str(folder / "expressions-v2.png"))
+        if expressions.isNull(): raise RuntimeError("缺少猫猫表情图集")
+        for i, name in enumerate(("happy", "surprised", "blink", "annoyed")):
+            # Four matching expressions, rather than mixing the old, larger drawings.
+            left, top = (i % 2) * expressions.width() // 2, (i // 2) * expressions.height() // 2
+            right, bottom = ((i % 2)+1) * expressions.width() // 2, ((i // 2)+1) * expressions.height() // 2
+            pix = expressions.copy(left, top, right-left, bottom-top)
             self.originals[name] = pix.copy(QRegion(pix.mask()).boundingRect())
         self.resize(size)
 
     def resize(self, size):
+        if not isinstance(size, int) or isinstance(size, bool) or not 120 <= size <= 240:
+            size = 170
         self.size = size
+        self.body_height = round(size * self.originals["idle"].height() / self.originals["idle"].width())
         self.images = {}
         for name, pix in self.originals.items():
-            # Keep the cat's width stable, allowing the hat / thought cloud extra headroom.
-            limit = round(size * 1.08) if name in ("reading", "birthday") else size
-            scaled = pix.scaled(size, limit, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.FastTransformation)
+            # One shared body box and foot anchor; only accessories extend above it.
+            height = self.body_height
+            if name in ("reading", "birthday"): height = round(height * 1.20)
+            elif name == "sleep": height = round(height * .62)
+            elif name.startswith("walk"): height = round(height * .94)
+            scaled = pix.scaled(size, height, Qt.AspectRatioMode.IgnoreAspectRatio, Qt.TransformationMode.FastTransformation)
             self.images[name] = scaled
             self.images[name + "_right"] = scaled.transformed(QTransform().scale(-1, 1), Qt.TransformationMode.FastTransformation)
 
@@ -52,16 +64,16 @@ class PetWidget(QWidget):
         super().__init__(None, Qt.WindowType.Tool | Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
-        self.setWindowTitle("生日猫猫")
+        self.setWindowTitle("猫猫")
         self.sprites = sprites
-        self.setFixedSize(sprites.size + 24, sprites.size + 55)
+        self.setFixedSize(sprites.size + 64, sprites.body_height + 90)
         self.visual, self.phase, self.right = "idle", 0.0, False
         self.press_pos = None; self.dragging = False; self.last_mask = None
+        self.flowers = []
         self.setCursor(Qt.CursorShape.OpenHandCursor)
-        self.setToolTip("点击摸摸 · 拖动换位置 · 右键菜单")
 
     def set_size(self, size):
-        self.sprites.resize(size); self.setFixedSize(size + 24, size + 55)
+        self.sprites.resize(size); self.setFixedSize(self.sprites.size + 64, self.sprites.body_height + 90)
         self.last_mask = None; self.update()
 
     def set_frame(self, visual, phase, right=False):
@@ -74,23 +86,47 @@ class PetWidget(QWidget):
         elif visual == "idle" and self.phase % 5.8 > 5.63: visual = "blink"
         pix = self.sprites.get(visual, self.right and self.visual == "walk")
         y = self.height() - pix.height() - 1
-        if self.visual == "happy": y -= int(abs(math.sin(self.phase * 9)) * 5)
         if self.visual == "sleep": y -= int((math.sin(self.phase * 2) + 1) * 1.2)
         return pix, (self.width() - pix.width()) // 2, y, visual
+
+    def bloom(self):
+        now = time.monotonic()
+        # Small, animated pixel flowers; positions use normalized body coordinates.
+        for i in range(6):
+            side = -1 if i % 2 == 0 else 1
+            self.flowers.append((side, random.uniform(.22, .83), now + i*.07,
+                                 random.choice(("#a4cfe7", "#f2bfcf", "#c1dcae"))))
+        self.flowers = self.flowers[-18:]
+        self.update()
 
     def paintEvent(self, event):
         pix, x, y, name = self.frame()
         painter = QPainter(self); painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, False)
         painter.drawPixmap(x, y, pix)
+        now = time.monotonic()
+        self.flowers = [flower for flower in self.flowers if now-flower[2]<2.3]
         key = (name, self.right, x, y, self.sprites.size, self.visual == "sleep")
-        if key != self.last_mask:
-            region = QRegion(pix.mask()).translated(x, y)
-            if self.visual == "sleep": region |= QRegion(self.width() - 78, y - 52, 78, 65)
-            self.setMask(region); self.last_mask = key
+        region = QRegion(pix.mask()).translated(x, y)
+        if self.visual == "sleep": region |= QRegion(self.width() - 82, y - 52, 78, 65)
+        for side, level, born, color in self.flowers:
+            age = now-born
+            if age<0: continue
+            fx = round(self.width()/2 + side*(self.sprites.size*.42+8) + math.sin(age*3)*5)
+            fy = round(self.height()-self.sprites.body_height*level-age*25-15)
+            c = QColor(color); c.setAlphaF(min(1., max(0., (2.3-age)/.8)))
+            painter.setPen(Qt.PenStyle.NoPen); painter.setBrush(c)
+            for dx,dy in ((-5,0),(5,0),(0,-5),(0,5)):
+                painter.drawRect(fx+dx-2,fy+dy-2,5,5)
+            center=QColor("#fff1b9"); center.setAlpha(c.alpha()); painter.setBrush(center)
+            painter.drawRect(fx-2,fy-2,5,5)
+            region |= QRegion(fx-8,fy-8,17,17)
+        if key != self.last_mask or self.flowers or getattr(self,"had_flowers",False):
+            self.setMask(region); self.last_mask=key
+        self.had_flowers = bool(self.flowers)
         if self.visual == "sleep":
             for i in range(3):
                 fraction = (self.phase * 0.45 + i / 3) % 1
-                painter.setPen(QColor(139, 122, 157, int(230 * (1 - fraction))))
+                painter.setPen(QColor(93, 140, 171, int(230 * (1 - fraction))))
                 font = QFont("Segoe UI", 10 + i * 3); font.setBold(True); painter.setFont(font)
                 painter.drawText(QPoint(self.width() - 68 + i * 20, y + 8 - int(fraction * 45)), "z" if i == 0 else "Z")
         painter.end()
@@ -128,14 +164,29 @@ class Bubble(QWidget):
         super().__init__(None, Qt.WindowType.Tool | Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
-        self.text = ""; self.setFixedSize(262, 90)
+        self.text = ""; self.setFixedSize(220, 82)
+
+    def set_text(self, text):
+        self.text=text
+        self.text_font=QFont("Consolas" if text.isascii() else "Microsoft YaHei UI")
+        self.text_font.setPixelSize(15 if text.isascii() else 13)
+        metrics=QFontMetrics(self.text_font)
+        width=min(248, max(154, max((metrics.horizontalAdvance(line) for line in text.splitlines()), default=0)+36))
+        bounds=metrics.boundingRect(QRect(0,0,width-32,600), Qt.TextFlag.TextWordWrap, text)
+        self.setFixedSize(width,max(64,bounds.height()+42))
+        self.update()
 
     def paintEvent(self, event):
-        p = QPainter(self); p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        p.setPen(QColor("#d8c7dc")); p.setBrush(QColor("#fffbf6"))
-        p.drawRoundedRect(QRectF(1, 1, self.width()-2, self.height()-10), 15, 15)
-        p.setPen(QColor("#796183")); p.setFont(QFont("Segoe UI", 12))
-        p.drawText(QRect(12, 7, self.width()-24, self.height()-22), Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap, self.text)
+        p = QPainter(self); p.setRenderHint(QPainter.RenderHint.Antialiasing, False)
+        w,h=self.width(),self.height()-12
+        polygon=QPolygon([QPoint(10,2),QPoint(w-10,2),QPoint(w-10,6),QPoint(w-3,6),
+                          QPoint(w-3,h-6),QPoint(w-10,h-6),QPoint(w-10,h),
+                          QPoint(w//2+10,h),QPoint(w//2+10,h+5),QPoint(w//2+5,h+5),
+                          QPoint(w//2+5,h+10),QPoint(w//2,h+10),QPoint(w//2,h),
+                          QPoint(10,h),QPoint(10,h-6),QPoint(3,h-6),QPoint(3,6),QPoint(10,6)])
+        p.setPen(QPen(QColor("#6994b3"),2)); p.setBrush(QColor("#f6fbff")); p.drawPolygon(polygon)
+        p.setPen(QColor("#365974")); p.setFont(getattr(self,"text_font",QFont("Consolas",11)))
+        p.drawText(QRect(14, 9, w-28, h-17), Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap, self.text)
         p.end()
 
     def mousePressEvent(self, event):

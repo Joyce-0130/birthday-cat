@@ -7,7 +7,9 @@ if (-not (Test-Path -LiteralPath '.venv/Scripts/python.exe')) {
 $catPython = Join-Path $PSScriptRoot '.venv/Scripts/python.exe'
 & $catPython -m pip install -r requirements.txt pyinstaller
 if ($LASTEXITCODE -ne 0) { throw 'Dependency installation failed.' }
-$catAssets = (Join-Path $PSScriptRoot 'assets') + ';assets'
-& $catPython -m PyInstaller --noconfirm --clean --windowed --onedir --name BirthdayCat --add-data $catAssets --distpath Windows --workpath build --specpath build main.py
+$catAtlas = (Join-Path $PSScriptRoot 'assets/atlas.png') + ';assets'
+$catExpressions = (Join-Path $PSScriptRoot 'assets/expressions-v2.png') + ';assets'
+$catIcon = Join-Path $PSScriptRoot 'assets/app.ico'
+& $catPython -m PyInstaller --noconfirm --clean --windowed --onedir --name CatCompanion --icon $catIcon --add-data $catAtlas --add-data $catExpressions --distpath Windows --workpath build --specpath build main.py
 if ($LASTEXITCODE -ne 0) { throw 'Build failed.' }
-Write-Host 'Ready: Windows/BirthdayCat/BirthdayCat.exe'
+Write-Host 'Ready: Windows/CatCompanion/CatCompanion.exe'

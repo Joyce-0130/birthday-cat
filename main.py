@@ -7,7 +7,7 @@ from pathlib import Path
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Birthday Cat desktop companion")
+    parser = argparse.ArgumentParser(description="Cat desktop companion")
     parser.add_argument("--smoke-test", action="store_true", help="Start briefly and exit, for build verification")
     parser.add_argument("--data-dir", help="Override the local data folder")
     args = parser.parse_args()
@@ -18,13 +18,13 @@ def main():
     data = data_directory()
     logging.basicConfig(filename=str(data / "cat.log"), level=logging.WARNING,
                         format="%(asctime)s %(levelname)s %(message)s", encoding="utf-8")
-    app = QApplication(sys.argv[:1]); app.setApplicationName("BirthdayCat")
+    app = QApplication(sys.argv[:1]); app.setApplicationName("CatCompanion")
     app.setOrganizationName("BirthdayCat"); app.setQuitOnLastWindowClosed(False)
     QLocale.setDefault(QLocale(QLocale.Language.Chinese, QLocale.Country.China))
     app.setStyle("Fusion")
     lock = QLockFile(str(data / "app.lock")); lock.setStaleLockTime(0)
     if not lock.tryLock(100):
-        QMessageBox.information(None,"猫猫已经在啦","猫猫已经启动了。看看屏幕底边，或双击系统托盘里的猫猫图标。")
+        QMessageBox.information(None,"猫猫已经在啦","猫猫已经启动。要使用新版，请先右键退出旧版，再打开这个程序。")
         return 0
 
     def exception_handler(kind, value, trace):

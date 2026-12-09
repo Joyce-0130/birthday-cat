@@ -1,4 +1,4 @@
 @echo off
 cd /d "%~dp0"
-start "" "Windows\BirthdayCat\BirthdayCat.exe"
+start "" "Windows\CatCompanion\CatCompanion.exe"
 

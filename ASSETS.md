@@ -1,9 +1,14 @@
-# 素材记录
+# v2 素材
 
-图集使用内置 imagegen 工具生成，参考图为用户提供的中性猫猫图。没有调用需要 API key 的 CLI。
+使用内置 imagegen 统一补充表情；未使用需要 API key 的 CLI。
 
-生成提示词：
+- `atlas.png`：原版站立、思考、担心、生日、趴睡和走路图集。
+- `expressions-v2.png`：以原图集中的中性猫猫为参考，生成同一画风的开心、震惊、闭眼、不耐烦四种表情。
+- 程序不再加载上一版三张尺寸不同的原始表情。所有站立表情使用同一个显示尺寸与脚底位置；思考气泡、帽子向上延伸，趴睡保持低姿态。
+- 开箱、小花、zzz 和像素气泡均为程序绘制的动画。
 
-> Use case: identity-preserve. Asset type: production desktop-pet sprite atlas. Use attached pixel cat as reference and preserve its exact gray/white pattern, pink ears, peach blush, dark brown chunky pixel outline, huge head, little body, three forehead stripes and raised tail. Create ONE transparent PNG sprite atlas in an exact 4 columns x 2 rows equal-cell grid, 1536x768 if possible. No text labels, no lines, no background, no floor, no shadows, absolutely no checkerboard baked in. Each cat completely contained within its cell with 8% padding, baseline at 90% cell height, visually consistent head size and same pixel grid. Top row left to right: 1 neutral original standing cat with normal teal eyes, 2 same cat wearing round gold glasses with a small three-dot thinking cloud above, 3 worried cat with raised inner eyebrows, 4 birthday cat wearing orange/yellow party hat with a little cake at its front feet. Bottom row left to right: 1 same cat lying flat on belly with forepaws stretched forward and eyes closed, low silhouette, tail tucked, no Z letters; 2 walk cycle pose A facing LEFT with original face and left feet forward; 3 walk cycle pose B facing LEFT with feet together under body; 4 walk cycle pose C facing LEFT with opposite feet forward. Walking poses must use exact same proportions and silhouette and visibly different leg positions, usable consecutively. Preserve white fur fully opaque, only outside silhouette transparent. Keep crisp square pixel art, no smoothing, no gradients. All eight assets separated with clear transparent gutters.
+表情图集最终提示词：
 
-实际生成尺寸 1774 × 887，保留原始 alpha 通道。程序按人工检查后的区域读取精灵；绘制时使用最近邻缩放，保留像素边缘。闭眼、星星眼和不耐烦状态使用用户原图，生成姿势与手绘表情存在少量比例差异。
+> Use case: precise-object-edit. Asset: four expression frames for an existing desktop pixel cat. Make a transparent PNG 2 columns by 2 rows sprite sheet. Use the attached image as the exact cat. The four sprites are COPIES of the SAME standing body, SAME head outline, SAME proportions, SAME raised tail, SAME ears, SAME gray/white markings, SAME forehead stripes and cheek colors. Only change the facial expression (eyes and tiny mouth). Do not redraw the body differently, do not enlarge head, do not stretch. No flowers or symbols or accessories. No labels, no background, no shadows. Crisp large square pixels matching reference. Equal square cells with generous fully transparent gutters 10% on all sides, sprite sits baseline90% each cell, all four identical height and width. TOP LEFT: happily smiling, both eyes curved into cute upward ^ ^ arcs, a little smiling mouth. TOP RIGHT: surprised round dark eyes with teal irises and highlights, small open round mouth (not star eyes). BOTTOM LEFT: calm eyes fully closed as thin horizontal lines, neutral tiny mouth. BOTTOM RIGHT: annoyed half-lidded teal eyes, flat skeptical brows, tiny neutral mouth. Transparent background, opaque white fur. Reference identity must be retained exactly, matching the original compact kitten with huge gray head and little white body.
+
+实际输出为 1315×1196 透明 PNG。所有用户原始附件均保留未改动。
