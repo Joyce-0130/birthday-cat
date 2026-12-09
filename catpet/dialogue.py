@@ -10,7 +10,17 @@ BUSY_LINES = (
 )
 
 
-def busy_line(day, count, today, choice=0):
+UNDATED_LINES = (
+    "今天记下了 {count} 件待办。\n让我戴上眼镜……\n本喵负责陪坐。",
+    "手边有 {count} 件事。\n我的爪子不够数了，\n借一下尾巴。",
+    "今天记了 {count} 件事呀。\n我的计划只有一件：\n在旁边趴好。",
+    "手边有 {count} 件待办。\n本喵已就位，\n可以慢慢看。",
+)
+
+
+def busy_line(day, count, today, choice=0, undated=0):
+    if undated:
+        return UNDATED_LINES[choice % len(UNDATED_LINES)].format(count=count)
     target = date.fromisoformat(day)
     if target == today:
         when = "今天"

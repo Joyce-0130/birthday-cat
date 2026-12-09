@@ -79,3 +79,33 @@ def draw_completion(painter, age, width, height, size, body_height):
         painter.drawPolyline(QPolygon([QPoint(x+7,y+15),QPoint(x+13,y+21),QPoint(x+24,y+9)]))
         region |= QRegion(x,y,30,30)
     return region
+
+
+def draw_paw_visit(painter, outcome, age, height, size):
+    """Two tiny pixel hands meet beside the cat; never stretch its sprite."""
+    if not 0 <= age < 3: return QRegion()
+    unit = size / 170
+    ground = height - round(27 * unit)
+    region = QRegion()
+
+    def box(x, y, w, h, color):
+        nonlocal region
+        rect = (round(x * unit), ground + round(y * unit), max(1, round(w * unit)), max(1, round(h * unit)))
+        painter.fillRect(*rect, QColor(color))
+        region |= QRegion(*rect)
+
+    # The offered hand is a deliberately small, blue-sleeved pixel drawing.
+    box(4, 4, 12, 8, "#6198bd"); box(14, 1, 17, 11, "#b68f81")
+    box(15, 2, 16, 8, "#f5d4bf"); box(26, -2, 5, 4, "#f5d4bf")
+    progress = min(1., age / .75)
+    if age > 2.25: progress = max(0., (3-age)/.75)
+    distance = 21 if outcome == "touch" else 6 if outcome == "curious" else -5
+    px = 49 - round(distance * progress)
+    py = -10 - (2 if outcome == "curious" else 0)
+    box(px + 3, py, 12, 3, "#533b3c")
+    box(px, py + 3, 18, 10, "#533b3c")
+    box(px + 3, py + 13, 12, 3, "#533b3c")
+    box(px + 3, py + 3, 12, 10, "#d4d2d2")
+    box(px + 5, py + 6, 2, 2, "#e6aeb8"); box(px + 11, py + 6, 2, 2, "#e6aeb8")
+    box(px + 7, py + 9, 4, 3, "#e6aeb8")
+    return region

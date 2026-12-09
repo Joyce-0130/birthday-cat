@@ -170,7 +170,8 @@ class ControllerEventTests(unittest.TestCase):
         self.assertFalse(self.controller.state.asleep)
         self.assertEqual(self.controller.state.visual(time.monotonic()), "happy")
         self.controller.pet.snack.assert_called_once()
-        self.assertIn(self.controller.say.call_args.args[0], FEED_TEXT)
+        from catpet.character import FEED_LINES
+        self.assertIn(self.controller.say.call_args.args[0], FEED_TEXT+list(FEED_LINES))
         self.assertEqual(self.store.db.execute("SELECT count(*) FROM settings").fetchone()[0], 0)
         self.assertEqual(self.store.tasks(), [])
 

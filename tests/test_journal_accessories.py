@@ -5,6 +5,7 @@ from datetime import date
 from pathlib import Path
 from catpet.storage import Store
 from catpet.diary import cat_note, accessory_for_day, wear_birthday_hat, STORIES
+from catpet.character import STORY_ARCS
 
 
 class JournalTests(unittest.TestCase):
@@ -54,17 +55,17 @@ class JournalTests(unittest.TestCase):
         self.assertNotIn('低落', note)
         self.store.close(); self.store = Store(self.path)
         self.assertEqual(self.store.cat_story(today), story)
-        self.assertIn(story, STORIES)
+        self.assertIn(story, STORIES+tuple(text for series in STORY_ARCS for text in series))
 
-    def test_diary_uses_explicit_mood_and_actual_events_without_required_entries(self):
+    def test_diary_has_own_thoughts_instead_of_every_mood_reply(self):
         today = date.today().isoformat()
         self.assertIn(self.store.cat_story(today), cat_note(self.store, today))
         entry = self.store.save_entry('', 'tired')
         self.store.remember_event('fed'); self.store.remember_event('fed')
         self.assertEqual(len(self.store.events(today)), 1)
         note = cat_note(self.store, today)
-        self.assertIn('收到了一点好吃的', note)
-        self.assertIn('剩下的空白', note)
+        self.assertIn('研究了碗底', note)
+        self.assertNotIn('剩下的空白', note)
         self.store.delete_entry(entry)
         self.assertNotIn('剩下的空白', cat_note(self.store, today))
 

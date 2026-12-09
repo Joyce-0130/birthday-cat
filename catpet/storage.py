@@ -28,7 +28,7 @@ class Store:
             CREATE TABLE IF NOT EXISTS journal (
               id INTEGER PRIMARY KEY, mood TEXT NOT NULL DEFAULT '', body TEXT NOT NULL,
               created TEXT NOT NULL, updated TEXT NOT NULL);
-            CREATE TABLE IF NOT EXISTS cat_days (day TEXT PRIMARY KEY, story TEXT NOT NULL, created TEXT);
+            CREATE TABLE IF NOT EXISTS cat_days (day TEXT PRIMARY KEY, story TEXT NOT NULL, created TEXT, chapter INTEGER);
             CREATE TABLE IF NOT EXISTS daily_events (
               day TEXT NOT NULL, kind TEXT NOT NULL, ref TEXT NOT NULL DEFAULT '',
               occurred_at TEXT, detail TEXT NOT NULL DEFAULT '',
@@ -37,6 +37,7 @@ class Store:
         # Additive migration: pre-v4.1 events genuinely have no recorded time.
         # Leave NULL rather than inventing a timestamp or changing old stories.
         for table, column, declaration in (("cat_days", "created", "TEXT"),
+                                            ("cat_days", "chapter", "INTEGER"),
                                             ("daily_events", "occurred_at", "TEXT"),
                                             ("daily_events", "detail", "TEXT NOT NULL DEFAULT ''")):
             columns = {r[1] for r in self.db.execute(f"PRAGMA table_info({table})")}
@@ -140,11 +141,14 @@ class Store:
         row = self.db.execute("SELECT story FROM cat_days WHERE day=?", (day,)).fetchone()
         if row:
             return row[0]
-        story = choose_story(day)
         now = at or datetime.now()
         stamp = now.isoformat(timespec="microseconds") if day == now.date().isoformat() else None
         with self.db:
-            self.db.execute("INSERT INTO cat_days(day,story,created) VALUES(?,?,?)", (day, story, stamp))
+            # Start the new story series at its first chapter, including upgrades.
+            # Missing calendar days do not advance or reset the story.
+            chapter = self.db.execute("SELECT coalesce(max(chapter),-1)+1 FROM cat_days").fetchone()[0] if stamp else None
+            story = choose_story(day, visits=chapter)
+            self.db.execute("INSERT INTO cat_days(day,story,created,chapter) VALUES(?,?,?,?)", (day, story, stamp, chapter))
         return story
 
     def cat_story_time(self, day):
@@ -156,6 +160,14 @@ class Store:
 
     def pending_count(self, day):
         return self.db.execute("SELECT count(*) FROM tasks WHERE done=0 AND substr(due,1,10)=?", (day,)).fetchone()[0]
+
+    def busy_counts(self, day, today):
+        """Undated tasks added today are on hand, not invented deadlines."""
+        scheduled = self.pending_count(day)
+        undated = self.db.execute(
+            "SELECT count(*) FROM tasks WHERE done=0 AND due IS NULL AND substr(created,1,10)=?",
+            (today,)).fetchone()[0] if day == today else 0
+        return scheduled, undated
 
     def due_reminders(self, now: datetime):
         return [dict(r) for r in self.db.execute(

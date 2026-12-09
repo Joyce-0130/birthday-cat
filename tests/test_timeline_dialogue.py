@@ -24,7 +24,7 @@ class TimelineTests(unittest.TestCase):
         self.store.close(); self.temp.cleanup()
 
     def test_sorted_by_event_time_even_if_inserted_out_of_order(self):
-        self.store.cat_story(self.day, at=datetime(2026,10,17,8))
+        self.store.cat_story(self.day, at=datetime(2026,10,17,18))
         self.store.remember_event('task', at=datetime(2026,10,17,17), ref='2')
         self.store.remember_event('fed', at=datetime(2026,10,17,9), ref='first')
         self.store.remember_event('fed', at=datetime(2026,10,17,19), ref='second')
@@ -32,15 +32,16 @@ class TimelineTests(unittest.TestCase):
             clock.now.return_value=datetime(2026,10,17,12,30)
             self.store.save_entry('PRIVATE', 'happy')
         items=cat_timeline(self.store,self.day)
-        self.assertEqual([i['kind'] for i in items], ['story','fed','mood','task','fed'])
+        self.assertEqual([i['kind'] for i in items], ['fed','story'])
         note=cat_note(self.store,self.day)
-        self.assertLess(note.index('09:00'),note.index('12:30'))
-        self.assertLess(note.index('12:30'),note.index('17:00'))
+        self.assertLess(note.index('09:00'),note.index('18:00'))
+        self.assertNotIn('19:00',note)
+        self.assertNotIn(REPLIES['happy'],note)
         self.assertNotIn('PRIVATE',note)
         self.store.close();self.store=Store(self.path)
         self.assertEqual(cat_timeline(self.store,self.day),items)
 
-    def test_all_moods_keep_original_creation_times_after_edit_and_delete(self):
+    def test_private_moods_keep_original_times_without_becoming_cat_diary_entries(self):
         with patch('catpet.storage.datetime') as clock:
             clock.now.return_value=datetime(2026,10,17,8)
             first=self.store.save_entry('', 'tired')
@@ -48,9 +49,10 @@ class TimelineTests(unittest.TestCase):
             self.store.save_entry('', 'happy')
             clock.now.return_value=datetime(2026,10,17,22)
             self.store.save_entry('', 'calm', first)
-        items=[i for i in cat_timeline(self.store,self.day) if i['kind']=='mood']
-        self.assertEqual([i['at'][11:16] for i in items], ['08:00','18:00'])
-        self.assertEqual(items[0]['text'], REPLIES['calm'])
+        items=self.store.entries(self.day)
+        self.assertEqual([i['created'][11:16] for i in items], ['18:00','08:00'])
+        self.assertEqual(items[1]['mood'], 'calm')
+        self.assertFalse(any(i['kind']=='mood' for i in cat_timeline(self.store,self.day)))
         self.store.delete_entry(first)
         self.assertNotIn(REPLIES['calm'],cat_note(self.store,self.day))
 
@@ -83,7 +85,7 @@ class TimelineTests(unittest.TestCase):
         self.assertIn('此前记录 · 未记录时间',note)
         self.assertNotIn('00:00',note)
         self.store.remember_event('fed',ref='new',at=datetime(2026,10,17,19))
-        self.assertIn('19:00',cat_note(self.store,self.day))
+        self.assertNotIn('19:00',cat_note(self.store,self.day))
         self.assertEqual(len(self.store.events(self.day)),2)
 
 
@@ -100,6 +102,7 @@ class BusyDialogueTests(unittest.TestCase):
             setattr(self.c,method,MethodType(getattr(Companion,method),self.c))
         self.clock=patch('catpet.app.date').start();self.clock.today.return_value=date(2026,10,17)
         self.wallclock=patch('catpet.app.datetime').start();self.wallclock.now.return_value=datetime(2026,10,17,9)
+        patch('catpet.storage.datetime').start().now.return_value=datetime(2026,10,17,9)
         patch('catpet.app.QApplication.activeModalWidget',return_value=None).start()
         patch('catpet.app.QApplication.activePopupWidget',return_value=None).start()
 
@@ -112,7 +115,9 @@ class BusyDialogueTests(unittest.TestCase):
     def test_threshold_counts_unfinished_tasks_on_the_same_deadline_date(self):
         ids=self.tasks(4)
         self.tasks(8,'2026-10-18')
-        for _ in range(5): self.store.save_task('没有日期')
+        for _ in range(5):
+            old=self.store.save_task('旧的无日期待办')
+            with self.store.db:self.store.db.execute("UPDATE tasks SET created='2026-10-16T09:00:00' WHERE id=?",(old,))
         self.c.check_busy_schedule(self.day);self.c.say.assert_not_called()
         fifth=self.tasks(1)[0];self.store.complete(fifth,True)
         self.c.check_busy_schedule(self.day);self.c.say.assert_not_called()
@@ -122,7 +127,43 @@ class BusyDialogueTests(unittest.TestCase):
         text=self.c.say.call_args.args[0]
         self.assertIn('今天',text);self.assertIn('5',text)
         self.assertEqual(self.store.get('busy_dialogue_day'),self.day)
-        self.assertIn(text,cat_note(self.store,self.day))
+        self.assertNotIn(text,cat_note(self.store,self.day))
+
+    def test_five_undated_tasks_created_today_trigger_without_inventing_a_deadline(self):
+        for _ in range(4):self.store.save_task('没有日期')
+        self.c.check_busy_schedule();self.c.say.assert_not_called()
+        self.store.save_task('第五件')
+        self.c.check_busy_schedule();self.c.say.assert_called_once()
+        text=self.c.say.call_args.args[0]
+        self.assertIn('5',text);self.assertNotIn('到期',text)
+        self.assertIsNone(self.store.tasks()[0]['due'])
+        self.assertEqual(self.store.events(self.day),[])
+
+    def test_mixed_today_schedule_and_undated_tasks_count_once_but_future_days_do_not(self):
+        self.tasks(3)
+        for _ in range(2):self.store.save_task('没有日期')
+        self.tasks(4,'2026-10-20')
+        self.c.check_busy_schedule('2026-10-20');self.c.say.assert_not_called()
+        self.c.check_busy_schedule(self.day)
+        self.c.say.assert_called_once();self.assertIn('5',self.c.say.call_args.args[0])
+
+    def test_unrelated_quiet_date_does_not_cancel_queued_busy_day(self):
+        self.tasks(5,'2026-10-20');self.c.menu_open=True
+        self.c.check_busy_schedule('2026-10-20')
+        self.c.check_busy_schedule(self.day)
+        self.assertEqual(self.c.pending_busy_day,'2026-10-20')
+        self.c.menu_open=False;self.c.try_busy_dialogue()
+        self.c.say.assert_called_once();self.assertIn('10 月 20 日',self.c.say.call_args.args[0])
+
+    def test_playful_click_does_not_replace_busy_dialogue_but_deadline_can(self):
+        self.tasks(5);self.c.check_busy_schedule()
+        self.c.bubble_action=False;self.c.bubble.isVisible.return_value=True
+        self.c.bubble_deadline=time.monotonic()+8
+        self.c.place_bubble=MagicMock()
+        self.assertFalse(Companion.say(self.c,'(=^.^=)'))
+        self.c.bubble.set_text.assert_not_called()
+        self.assertTrue(Companion.say(self.c,'截止提醒',15,True))
+        self.c.bubble.set_text.assert_called_once_with('截止提醒')
 
     def test_once_per_local_day_across_restarts_and_multiple_busy_dates(self):
         self.tasks(5);self.tasks(5,'2026-10-18')

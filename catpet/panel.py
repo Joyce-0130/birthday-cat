@@ -595,7 +595,7 @@ class Panel(QWidget):
         if completed: self.task_completed.emit()
         if not done:
             task = next((task for task in self.store.tasks() if task["id"] == task_id), None)
-            if task and task["due"]: self.schedule_considered.emit(task["due"][:10])
+            if task: self.schedule_considered.emit(task["due"][:10] if task["due"] else datetime.now().date().isoformat())
 
     def new_task(self):
         draft = self.store.get("new_task_draft", {})

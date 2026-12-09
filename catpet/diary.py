@@ -46,43 +46,42 @@ STORIES = (
 )
 
 
-def choose_story(day):
-    # Deterministic daily rotation; saved on first visit, never rewritten on restart.
-    return STORIES[date.fromisoformat(day).toordinal() % len(STORIES)]
-
-
-TASK_NOTES = (
-    "看见你给待办打了勾。我在旁边撒了几颗星星，算是猫爪盖章。",
-    "你划掉了一件事。我也伸了个懒腰，假装刚刚出了力。",
-    "小星星已经就位。这件事的收尾仪式，由本喵负责。",
-)
+def choose_story(day, visits=None):
+    from .character import STORY_ARCS
+    if visits is None:
+        return STORIES[date.fromisoformat(day).toordinal() % len(STORIES)]
+    series, chapter = divmod(visits, 4)
+    if chapter < 3:
+        return STORY_ARCS[series % len(STORY_ARCS)][chapter]
+    return STORIES[series % len(STORIES)]
 
 
 def cat_timeline(store, day):
-    """Chronological observations, not categories. Unknown legacy times stay unknown."""
+    """One independent story and at most one personal thought, never a chat log."""
     story = store.cat_story(day)
     items = [{"at": store.cat_story_time(day), "kind": "story", "text": story, "order": 0}]
     completed = 0
+    thoughts = []
     for event in store.events(day):
         kind = event["kind"]
         if kind == "adopted":
             text = "今天从一个箱子里探出了头。有人给我取了名字。这个地方，好像可以住下来。"
         elif kind == "task":
-            text = TASK_NOTES[completed % len(TASK_NOTES)]
             completed += 1
+            if completed != 3: continue
+            text = "纸上的事情少了好几件。我原本打算替人类站岗，结果站成了趴着。应该也算一种支援。"
         elif kind == "fed":
-            text = "今天收到了一点好吃的。碗已经检查过了，很干净。是我检查的。"
-        elif kind == "busy" and event["detail"]:
-            text = event["detail"]
+            text = "认真研究了碗底为什么会这么干净。研究到一半想起来，是我刚才舔的。这个发现先不发表。"
+        elif kind == "paw" and event["ref"] == "touch":
+            text = "把爪子放进人类手里试了一下。没有饼干，也没有别的东西。不过这样待一小会儿，好像也可以。"
         else:
             continue
-        items.append({"at": event["occurred_at"], "kind": kind, "text": text, "order": event["sequence"]})
-    for entry in store.entries(day):
-        # Preserve the time of the original entry when it is edited; deletion
-        # removes this response as well. Free text is neither copied nor parsed.
-        items.append({"at": entry["created"], "kind": "mood", "order": entry["id"],
-                      "text": REPLIES.get(entry["mood"], REPLIES[""])})
-    items.sort(key=lambda item: (item["at"] is not None, item["at"] or "", item["order"], item["kind"]))
+        thoughts.append({"at": event["occurred_at"], "kind": kind, "text": text, "order": event["sequence"]})
+    order = lambda item: (item["at"] is not None, item["at"] or "", item["order"], item["kind"])
+    # v4.1 chatter is retained in storage for compatibility, but no longer shown.
+    # A single thought keeps this a cat's notebook rather than an activity list.
+    items.extend(sorted(thoughts, key=order)[:1])
+    items.sort(key=order)
     return items
 
 
