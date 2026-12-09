@@ -1,6 +1,6 @@
 # Third-party notices
 
-This personal desktop app includes Python, PySide6 / Qt for Python, and the PyInstaller bootloader. The application's Python source is included beside the Windows build. The user's supplied artwork remains their artwork.
+This personal desktop app includes Python, PySide6 / Qt for Python, and the PyInstaller bootloader. The companion source package includes the application's Python source and build script. The user's supplied artwork remains their artwork.
 
 - Python: Python Software Foundation License. https://www.python.org/psf/license/
 - PySide6 / Qt: distributed under the LGPL v3 option. The dynamically linked Qt libraries remain replaceable in `Windows/CatCompanion/_internal`. https://www.qt.io/licensing/open-source-lgpl-obligations

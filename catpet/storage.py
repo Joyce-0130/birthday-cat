@@ -25,6 +25,13 @@ class Store:
               due TEXT, important INTEGER NOT NULL DEFAULT 0, done INTEGER NOT NULL DEFAULT 0,
               notified INTEGER NOT NULL DEFAULT 0, created TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS journal (
+              id INTEGER PRIMARY KEY, mood TEXT NOT NULL DEFAULT '', body TEXT NOT NULL,
+              created TEXT NOT NULL, updated TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS cat_days (day TEXT PRIMARY KEY, story TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS daily_events (
+              day TEXT NOT NULL, kind TEXT NOT NULL, ref TEXT NOT NULL DEFAULT '',
+              PRIMARY KEY(day, kind, ref));
         ''')
         self.db.commit()
 
@@ -60,11 +67,72 @@ class Store:
 
     def complete(self, task_id, done):
         with self.db:
+            row = self.db.execute("SELECT done FROM tasks WHERE id=?", (task_id,)).fetchone()
+            if row is None or bool(row[0]) == bool(done):
+                return False
             self.db.execute("UPDATE tasks SET done=?,notified=0 WHERE id=?", (int(done), task_id))
+            if done:
+                self.db.execute("INSERT OR IGNORE INTO daily_events VALUES(?,?,?)",
+                                (datetime.now().date().isoformat(), "task", str(task_id)))
+            else:
+                self.db.execute("DELETE FROM daily_events WHERE kind='task' AND ref=?", (str(task_id),))
+            return bool(done)
 
     def delete(self, task_id):
         with self.db:
             self.db.execute("DELETE FROM tasks WHERE id=?", (task_id,))
+            self.db.execute("DELETE FROM daily_events WHERE kind='task' AND ref=?", (str(task_id),))
+
+    def save_entry(self, body, mood="", entry_id=None):
+        from .diary import MOODS
+        body = body.strip()
+        if not body and not mood:
+            raise ValueError("写一点想法，或选一个心情。")
+        if len(body) > 4000:
+            raise ValueError("一篇最多 4000 个字，可以分成几篇记。")
+        if mood not in MOODS:
+            raise ValueError("请选择列表中的心情。")
+        stamp = datetime.now().isoformat(timespec="seconds")
+        with self.db:
+            if entry_id is None:
+                return self.db.execute("INSERT INTO journal(mood,body,created,updated) VALUES(?,?,?,?)",
+                                       (mood, body, stamp, stamp)).lastrowid
+            cur = self.db.execute("UPDATE journal SET mood=?,body=?,updated=? WHERE id=?",
+                                 (mood, body, stamp, entry_id))
+            if not cur.rowcount:
+                raise ValueError("这篇随记已经不存在了。")
+        return entry_id
+
+    def entries(self, day=None):
+        where = " WHERE substr(created,1,10)=?" if day else ""
+        return [dict(r) for r in self.db.execute("SELECT * FROM journal" + where + " ORDER BY created DESC,id DESC",
+                                                (day,) if day else ())]
+
+    def delete_entry(self, entry_id):
+        with self.db:
+            self.db.execute("DELETE FROM journal WHERE id=?", (entry_id,))
+            self.db.execute("DELETE FROM settings WHERE key=?", (f"journal_draft:{entry_id}",))
+
+    def remember_event(self, kind, day=None, ref=""):
+        day = day or datetime.now().date().isoformat()
+        with self.db:
+            self.db.execute("INSERT OR IGNORE INTO daily_events VALUES(?,?,?)", (day, kind, str(ref)))
+
+    def events(self, day):
+        return [dict(r) for r in self.db.execute("SELECT kind,ref FROM daily_events WHERE day=?", (day,))]
+
+    def cat_story(self, day):
+        from .diary import choose_story
+        row = self.db.execute("SELECT story FROM cat_days WHERE day=?", (day,)).fetchone()
+        if row:
+            return row[0]
+        story = choose_story(day)
+        with self.db:
+            self.db.execute("INSERT INTO cat_days VALUES(?,?)", (day, story))
+        return story
+
+    def cat_dates(self):
+        return [r[0] for r in self.db.execute("SELECT day FROM cat_days ORDER BY day DESC")]
 
     def due_reminders(self, now: datetime):
         return [dict(r) for r in self.db.execute(

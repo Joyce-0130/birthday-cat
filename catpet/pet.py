@@ -5,6 +5,7 @@ from pathlib import Path
 from PySide6.QtCore import Qt, QPoint, QRect, QRectF, Signal
 from PySide6.QtGui import QPixmap, QPainter, QColor, QFont, QRegion, QTransform, QFontMetrics, QPolygon, QPen, QBitmap
 from PySide6.QtWidgets import QWidget, QApplication
+from .decorations import draw_accessory, draw_completion
 
 
 class Sprites:
@@ -25,35 +26,59 @@ class Sprites:
             # Dithered masks otherwise turn stray alpha into floating padding.
             bounds = QRegion(QBitmap.fromImage(pix.toImage().createAlphaMask(Qt.ImageConversionFlag.ThresholdDither))).boundingRect()
             self.originals[name] = pix.copy(bounds)
-        expressions = QPixmap(str(folder / "expressions-v3.1.png"))
+        expressions = QPixmap(str(folder / "expressions-v4.png"))
         if expressions.isNull(): raise RuntimeError("缺少猫猫表情图集")
         # Animate the generated face on ONE unchanged cat, rather than swapping
         # separately drawn ears, head outlines, tails and bodies. The source
-        # patch contains the eyes/muzzle only, and is scaled uniformly.
-        self.expression_rect = QRect(30, 115, 188, 79)
-        # The facial component contains no blush. Preserve the one canonical
-        # blush mask, including its pale edge pixels, during every expression.
-        base = self.originals["idle"].toImage()
-        self.cheek_region = QRegion()
-        for box in (QRect(15, 142, 62, 65), QRect(180, 142, 65, 65)):
-            for y in range(box.top(), box.bottom()+1):
-                start = None
-                for x in range(box.left(), box.right()+2):
-                    c = base.pixelColor(x, y)
-                    warm = x <= box.right() and c.red()>190 and c.green()>110 and c.red()-c.green()>5 and c.green()-c.blue()>3
-                    if warm and start is None: start = x
-                    elif not warm and start is not None:
-                        self.cheek_region |= QRegion(start,y,x-start,1)
-                        start = None
-        self.expression_clip = QRegion(self.expression_rect).subtracted(self.cheek_region)
+        # patch includes BOTH WHOLE cheeks, not a crop through their middles.
+        # No color-key holes: those combined two different face drawings.
+        self.expression_rect = QRect(12, 107, 251, 102)
+        self.expression_clip = QRegion(16, 107, 234, 91)
         for i, name in enumerate(("happy", "surprised", "blink", "annoyed")):
             left, top = (i % 2) * expressions.width() // 2, (i // 2) * expressions.height() // 2
-            face = expressions.copy(left + 94, top + 218, 310, 130)
+            face = expressions.copy(left + 70, top + 206, 405, 165)
             face = face.scaledToWidth(self.expression_rect.width(), Qt.TransformationMode.FastTransformation)
+            # The curved head outline touches the source crop's outer edges.
+            # Exclude that edge-connected component, leaving eyes/mouth intact;
+            # the destination already has the canonical head silhouette.
+            im = face.toImage()
+            w, h = im.width(), im.height()
+            dark = set()
+            for yy in range(h):
+                for xx in range(w):
+                    c = im.pixelColor(xx, yy)
+                    if c.alpha() > 100 and c.red() < 130 and c.green() < 100 and c.blue() < 100:
+                        dark.add((xx, yy))
+            boundary = {pt for pt in dark if pt[0] in (0, w-1) or pt[1] in (0, h-1)}
+            queue = list(boundary)
+            for xx, yy in queue:
+                for pt in ((xx-1,yy),(xx+1,yy),(xx,yy-1),(xx,yy+1)):
+                    if pt in dark and pt not in boundary:
+                        boundary.add(pt); queue.append(pt)
+            clip = QRegion(self.expression_clip)
+            for xx, yy in boundary:
+                clip -= QRegion(xx+self.expression_rect.x(), yy+self.expression_rect.y(), 1, 1)
+            # Do not paste a rectangular block of slightly different grey fur
+            # onto the forehead. Keep the existing fur wherever both drawings
+            # contain only grey background; expression/cheek pixels still draw.
+            neutral = self.originals["idle"].toImage()
+            for yy in range(h):
+                run = None
+                for xx in range(w+1):
+                    keep = False
+                    if xx < w:
+                        new = im.pixelColor(xx, yy)
+                        old = neutral.pixelColor(xx+self.expression_rect.x(), yy+self.expression_rect.y())
+                        grey = lambda c: 150 < c.red() < 235 and abs(c.red()-c.green())<10 and abs(c.red()-c.blue())<10
+                        keep = grey(new) and grey(old)
+                    if keep and run is None: run = xx
+                    elif not keep and run is not None:
+                        clip -= QRegion(run+self.expression_rect.x(), yy+self.expression_rect.y(), xx-run, 1)
+                        run = None
             pix = self.originals["idle"].copy()
             painter = QPainter(pix)
             painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, False)
-            painter.setClipRegion(self.expression_clip)
+            painter.setClipRegion(clip)
             painter.drawPixmap(self.expression_rect.topLeft(), face)
             painter.end()
             self.originals[name] = pix
@@ -100,6 +125,8 @@ class PetWidget(QWidget):
         self.press_pos = None; self.dragging = False; self.last_mask = None
         self.flowers = []
         self.snack_started = None
+        self.completion_started = None
+        self.accessory = "none"
         self.setCursor(Qt.CursorShape.OpenHandCursor)
 
     def set_size(self, size):
@@ -135,6 +162,15 @@ class PetWidget(QWidget):
         self.bloom()
         self.update()
 
+    def celebrate_task(self):
+        self.completion_started = time.monotonic()
+        self.update()
+
+    def wear(self, accessory):
+        self.accessory = accessory
+        self.last_mask = None
+        self.update()
+
     def paintEvent(self, event):
         pix, x, y, name = self.frame()
         painter = QPainter(self); painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, False)
@@ -143,6 +179,12 @@ class PetWidget(QWidget):
         self.flowers = [flower for flower in self.flowers if now-flower[2]<2.3]
         key = (name, self.right, x, y, self.sprites.size, self.visual == "sleep")
         region = QRegion(pix.mask()).translated(x, y)
+        region |= draw_accessory(painter, self.accessory, pix, x, y, name, self.right, self.sprites.size)
+        completing = self.completion_started is not None and now-self.completion_started < 2.6
+        if completing:
+            region |= draw_completion(painter, now-self.completion_started, self.width(), self.height(), self.sprites.size, self.sprites.body_height)
+        else:
+            self.completion_started = None
         feeding = self.snack_started is not None and now - self.snack_started < 3.6
         if feeding:
             age = now - self.snack_started
@@ -175,10 +217,11 @@ class PetWidget(QWidget):
             center=QColor("#fff1b9"); center.setAlpha(c.alpha()); painter.setBrush(center)
             painter.drawRect(fx-2,fy-2,5,5)
             region |= QRegion(fx-8,fy-8,17,17)
-        if key != self.last_mask or self.flowers or getattr(self,"had_flowers",False) or feeding or getattr(self,"had_snack",False):
+        if key != self.last_mask or self.flowers or getattr(self,"had_flowers",False) or feeding or getattr(self,"had_snack",False) or completing or getattr(self,"had_completion",False):
             self.setMask(region); self.last_mask=key
         self.had_flowers = bool(self.flowers)
         self.had_snack = feeding
+        self.had_completion = completing
         if self.visual == "sleep":
             for i in range(3):
                 fraction = (self.phase * 0.45 + i / 3) % 1

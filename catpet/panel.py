@@ -20,6 +20,7 @@ QLabel#status { background: #e2effc; color: #37638b; border-radius: 8px; padding
 QPushButton { background: #e3eef9; border: none; border-radius: 8px; padding: 7px 10px; }
 QPushButton:hover { background: #d0e4f6; }
 QPushButton:pressed { background: #b8d6f0; }
+QPushButton:checked { background: #d0e4f6; color: #28577f; font-weight: bold; }
 QPushButton:disabled { color: #a1b3c2; background: #edf3f8; }
 QPushButton#primary { background: #5d91bf; color: white; font-weight: bold; }
 QPushButton#primary:hover { background: #477fae; }
@@ -27,7 +28,7 @@ QPushButton#danger { color: #b45c6e; background: #f9e9ee; }
 QPushButton#quiet { background: transparent; color: #6389aa; padding: 4px; }
 QPushButton#selector { background: white; border: 1px solid #bfd5e9; text-align: left; padding-right: 30px; }
 QTabWidget::pane { border: none; }
-QTabBar::tab { background: #eaf2fa; color: #708ba4; padding: 8px 18px; margin: 4px 5px 9px 0; border-radius: 8px; }
+QTabBar::tab { background: #eaf2fa; color: #708ba4; padding: 8px 13px; margin: 4px 5px 9px 0; border-radius: 8px; }
 QTabBar::tab:selected { background: #d6e8f8; color: #35658e; font-weight: bold; }
 QLineEdit, QPlainTextEdit, QComboBox { background: white; border: 1px solid #bfd5e9; border-radius: 8px; padding: 7px; selection-background-color: #9fc7e8; }
 QLineEdit:focus, QPlainTextEdit:focus { border: 1px solid #6b9ec9; }
@@ -116,6 +117,22 @@ class PickerButton(QPushButton):
         points = (QPoint(x-4,y+2),QPoint(x+4,y+2),QPoint(x,y-3)) if self.expanded else (QPoint(x-4,y-2),QPoint(x+4,y-2),QPoint(x,y+3))
         painter.drawPolygon(QPolygon(points))
         painter.end()
+
+
+class ChoiceBox(QComboBox):
+    """Click-only choices with a visible, font-independent arrow."""
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setEditable(False)
+        self.setStyleSheet("QComboBox::down-arrow { image: none; }")
+        self.setMinimumHeight(self.fontMetrics().height()+20)
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        p = QPainter(self); p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setPen(Qt.PenStyle.NoPen); p.setBrush(QColor("#527da1"))
+        x,y = self.width()-17,self.height()//2
+        p.drawPolygon(QPolygon([QPoint(x-4,y-2),QPoint(x+4,y-2),QPoint(x,y+3)])); p.end()
 
 
 class DeadlineSelector(QWidget):
@@ -232,6 +249,8 @@ class Panel(QWidget):
     edge_requested = Signal()
     rename_requested = Signal()
     changed = Signal()
+    task_completed = Signal()
+    journal_saved = Signal(str)
     reading_changed = Signal(bool)
     concern = Signal(str)
     weather_selected = Signal(dict)
@@ -279,6 +298,11 @@ class Panel(QWidget):
         self.make_tasks()
         self.make_calendar()
         self.make_weather()
+        from .journal import Journal
+        self.journal = Journal(store)
+        self.tabs.addTab(self.journal, "随记")
+        self.journal.saved.connect(self.journal_saved.emit)
+        self.journal.reading_changed.connect(self.emit_reading)
         self.tabs.currentChanged.connect(self.on_tab)
         footer = QHBoxLayout()
         footer.addWidget(button("去底边散步", self.edge_requested.emit, "quiet"))
@@ -480,9 +504,11 @@ class Panel(QWidget):
         self.emit_reading()
         if self.tabs.currentIndex() == 1:
             self.refresh_day()
+        if self.tabs.currentWidget() is self.journal:
+            self.journal.refresh()
 
     def emit_reading(self):
-        self.reading_changed.emit(self.tabs.currentIndex() == 1 or (self.tabs.currentIndex() == 0 and self.task_stack.currentIndex() == 1))
+        self.reading_changed.emit(self.tabs.currentIndex() in (1, 3) or (self.tabs.currentIndex() == 0 and self.task_stack.currentIndex() == 1))
 
     def rows(self, tasks, empty_text):
         content = QWidget()
@@ -554,9 +580,10 @@ class Panel(QWidget):
         self.day_scroll.setWidget(self.rows(tasks, "这一天还没有安排，好好休息也可以。"))
 
     def toggle_task(self, task_id, done):
-        self.store.complete(task_id, done)
+        completed = self.store.complete(task_id, done)
         self.refresh()
         self.changed.emit()
+        if completed: self.task_completed.emit()
 
     def new_task(self):
         draft = self.store.get("new_task_draft", {})

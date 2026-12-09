@@ -4,7 +4,7 @@ import time
 from datetime import datetime, date
 from pathlib import Path
 from PySide6.QtCore import Qt, QObject, QEvent, QTimer, QPoint, QRect
-from PySide6.QtGui import QIcon, QDesktopServices
+from PySide6.QtGui import QIcon, QDesktopServices, QActionGroup
 from PySide6.QtWidgets import QApplication, QSystemTrayIcon, QMenu, QInputDialog, QWidget
 from PySide6.QtCore import QUrl
 from .core import PetState, HAPPY_TEXT, ANNOYED_TEXT, FEED_TEXT, MEAL_TEXT, MealScheduler, birthday_due
@@ -14,6 +14,7 @@ from .panel import Panel
 from .pet import Sprites, PetWidget, Bubble
 from .celebration import Celebration
 from .onboarding import Adoption
+from .diary import ACCESSORIES, accessory_for_day, wear_birthday_hat
 
 
 class Companion(QObject):
@@ -29,6 +30,8 @@ class Companion(QObject):
             asset_dir = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent.parent)) / "assets"
         self.sprites = Sprites(Path(asset_dir), self.store.get("cat_size", 170))
         self.pet = PetWidget(self.sprites)
+        self.pet.wear(accessory_for_day(self.store, date.today()))
+        self.store.cat_story(date.today().isoformat())
         self.panel = Panel(self.store, self.client)
         self.bubble = Bubble(); self.bubble_deadline = 0; self.bubble_action = False
         self.direction = -1; self.walk_x = 0.0; self.last_frame = time.monotonic()
@@ -48,6 +51,8 @@ class Companion(QObject):
         self.panel.rename_requested.connect(self.rename_cat)
         self.panel.reading_changed.connect(self.set_reading)
         self.panel.changed.connect(self.changed)
+        self.panel.task_completed.connect(self.completed_task)
+        self.panel.journal_saved.connect(self.saved_journal)
         self.panel.concern.connect(self.weather_reaction)
         self.panel.weather_selected.connect(lambda _: self.interact())
         self.bubble.activated.connect(self.bubble_click)
@@ -83,6 +88,7 @@ class Companion(QObject):
     def finish_adoption(self, name):
         self.store.set("cat_name", name)
         self.store.set("adoption_complete", True)
+        self.store.remember_event("adopted", date.today().isoformat())
         self.onboarding_pending = False; self.adoption = None
         self.update_name(); self.interact()
         if not self.birthday(reopen=True):
@@ -267,12 +273,48 @@ class Companion(QObject):
     def changed(self):
         self.interact(); self.panel.notice.hide(); self.state.react("happy", time.monotonic(), 1)
 
+    def completed_task(self):
+        self.interact()
+        self.state.react("happy", time.monotonic(), 2.6)
+        self.pet.celebrate_task()
+
+    def saved_journal(self, reply):
+        self.interact()
+        self.state.react("happy", time.monotonic(), 2)
+        self.say(reply, 6)
+
+    def open_journal(self):
+        self.show_panel()
+        self.panel.tabs.setCurrentWidget(self.panel.journal)
+
+    def choose_accessory(self, key):
+        if self.onboarding_pending or self.celebration or key not in ACCESSORIES: return
+        if key == "birthday" and not self.store.get("birthday_hat_unlocked", False): return
+        self.store.set("accessory", key)
+        self.store.set("accessory_auto_day", None)
+        self.pet.wear(key)
+        self.interact()
+
+    def refresh_accessories(self, menu):
+        menu.clear()
+        group = QActionGroup(menu); group.setExclusive(True)
+        for key, title in ACCESSORIES.items():
+            if key == "birthday" and not self.store.get("birthday_hat_unlocked", False): continue
+            action = menu.addAction(title)
+            action.setCheckable(True); action.setChecked(key == self.pet.accessory)
+            group.addAction(action)
+            action.triggered.connect(lambda checked=False, value=key: self.choose_accessory(value))
+        old = getattr(menu, "choice_group", None)
+        if old: old.deleteLater()
+        menu.choice_group = group
+
     def feed_cat(self):
         if self.onboarding_pending or self.celebration or self.closing: return
         self.interact()
         self.state.tap_count = 0; self.state.last_tap = -100
         self.state.react("happy", time.monotonic(), 4)
         self.pet.snack()
+        self.store.remember_event("fed")
         self.say(random.choice(FEED_TEXT), 5)
 
     def check_reminders(self):
@@ -322,6 +364,9 @@ class Companion(QObject):
         today = date.today()
         if today != self.last_day:
             self.last_day = today; self.panel.refresh()
+            self.store.cat_story(today.isoformat())
+            self.pet.wear(accessory_for_day(self.store, today))
+            self.panel.journal.refresh()
         if birthday_due(today, self.store.get("birthday_year")):
             self.birthday()
 
@@ -333,6 +378,7 @@ class Companion(QObject):
         if not birthday_due(today, self.store.get("birthday_year")): return False
         if self.celebration: self.celebration.raise_(); return True
         self.reopen_after_celebration = self.panel.isVisible() or reopen
+        self.celebration_day = today
         self.panel.hide(); self.bubble.hide(); self.pet.hide()
         self.state.reading = False
         self.interact(); self.state.react("birthday",time.monotonic(),14)
@@ -345,6 +391,9 @@ class Companion(QObject):
     def birthday_closed(self):
         self.celebration = None; self.interact(); self.state.reaction_until = 0
         if self.closing: return
+        if getattr(self, "celebration_day", None) == date.today() and wear_birthday_hat(self.store, date.today()):
+            self.pet.wear("birthday")
+        self.celebration_day = None
         self.pet.show()
         if self.reopen_after_celebration: self.show_panel()
         self.reopen_after_celebration = False
@@ -363,6 +412,10 @@ class Companion(QObject):
         menu.addAction("打开日程表", self.show_panel)
         menu.addAction("去底边散步", self.to_edge)
         menu.addAction("喂食", self.feed_cat)
+        accessories = menu.addMenu("小饰品")
+        self.refresh_accessories(accessories)
+        accessories.aboutToShow.connect(lambda: self.refresh_accessories(accessories))
+        menu.addAction("写随记", self.open_journal)
         menu.addAction("给猫猫改名", self.rename_cat)
         menu.addAction("现在睡一会儿", self.manual_sleep)
         menu.addSeparator()
