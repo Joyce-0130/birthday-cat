@@ -7,7 +7,7 @@ from PySide6.QtCore import Qt, QObject, QEvent, QTimer, QPoint, QRect
 from PySide6.QtGui import QIcon, QDesktopServices
 from PySide6.QtWidgets import QApplication, QSystemTrayIcon, QMenu, QInputDialog, QWidget
 from PySide6.QtCore import QUrl
-from .core import PetState, HAPPY_TEXT, ANNOYED_TEXT, birthday_due
+from .core import PetState, HAPPY_TEXT, ANNOYED_TEXT, FEED_TEXT, MEAL_TEXT, MealScheduler, birthday_due
 from .storage import Store, data_directory
 from .weather import WeatherClient
 from .panel import Panel
@@ -23,6 +23,7 @@ class Companion(QObject):
         self.data_dir = Path(data_dir) if data_dir else data_directory()
         self.store = Store(self.data_dir / "cat.sqlite3")
         self.state = PetState(last_interaction=time.monotonic())
+        self.meals = MealScheduler()
         self.client = WeatherClient(self)
         if asset_dir is None:
             asset_dir = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent.parent)) / "assets"
@@ -84,7 +85,10 @@ class Companion(QObject):
         self.store.set("adoption_complete", True)
         self.onboarding_pending = False; self.adoption = None
         self.update_name(); self.interact()
-        self.birthday(first_adoption=True)
+        if not self.birthday(reopen=True):
+            self.pet.show()
+            if self.state.mode == "center": self.show_panel()
+            QTimer.singleShot(750, self.check_reminders)
 
     def update_name(self):
         name = self.store.get("cat_name", "猫猫")
@@ -100,8 +104,9 @@ class Companion(QObject):
         return self.app.screenAt(self.pet.geometry().center()) or self.app.primaryScreen()
 
     def edge_rect(self):
-        screen = self.screen()
-        return screen.availableGeometry() if self.store.get("above_taskbar", False) else screen.geometry()
+        # Always use the usable desktop, so the cat never covers the taskbar.
+        # Older above_taskbar settings remain in storage but no longer alter this.
+        return self.screen().availableGeometry()
 
     def interact(self):
         self.state.interact(time.monotonic())
@@ -219,6 +224,9 @@ class Companion(QObject):
 
     def say(self, text, duration=5, actionable=False):
         if self.onboarding_pending or self.celebration: return
+        # A playful click/feed must not erase a reminder before it can be read.
+        if not actionable and self.bubble_action and self.bubble.isVisible() and time.monotonic() < self.bubble_deadline:
+            return
         self.bubble.set_text(text); self.bubble_action = actionable
         self.bubble_deadline = time.monotonic()+duration
         self.place_bubble(); self.bubble.show(); self.bubble.raise_(); self.bubble.update()
@@ -259,10 +267,26 @@ class Companion(QObject):
     def changed(self):
         self.interact(); self.panel.notice.hide(); self.state.react("happy", time.monotonic(), 1)
 
-    def check_reminders(self):
+    def feed_cat(self):
         if self.onboarding_pending or self.celebration or self.closing: return
-        due = self.store.due_reminders(datetime.now())
-        if not due: return
+        self.interact()
+        self.state.tap_count = 0; self.state.last_tap = -100
+        self.state.react("happy", time.monotonic(), 4)
+        self.pet.snack()
+        self.say(random.choice(FEED_TEXT), 5)
+
+    def check_reminders(self):
+        if self.closing: return
+        now = datetime.now()
+        self.meals.observe(now, self.store.get("meal_reminder_history", []))
+        if self.onboarding_pending or self.celebration: return
+        if birthday_due(now.date(), self.store.get("birthday_year")):
+            self.check_date()
+            if self.celebration: return
+        due = self.store.due_reminders(now)
+        if not due:
+            self.check_meal_reminder(now)
+            return
         text = "到时间啦：" + due[0]["title"][:55]
         if len(due)>1: text += f"（另有 {len(due)-1} 件）"
         self.panel.notice.setText(text); self.panel.notice.show()
@@ -270,6 +294,23 @@ class Companion(QObject):
         self.say(text+"\n点击查看待办", 15, True)
         if self.tray.isVisible(): self.tray.showMessage(self.store.get("cat_name", "猫猫"), text, QSystemTrayIcon.MessageIcon.Information, 10000)
         self.store.mark_notified([t["id"] for t in due]); self.panel.refresh()
+
+    def check_meal_reminder(self, now=None):
+        if self.onboarding_pending or self.celebration or self.closing: return
+        if self.drag_in_progress or self.menu_open or QApplication.activeModalWidget(): return
+        if self.bubble.isVisible() and time.monotonic() < self.bubble_deadline: return
+        now = now or datetime.now()
+        history = self.store.get("meal_reminder_history", [])
+        key = self.meals.next_due(now, history)
+        if not key: return
+        # Commit before presenting, preventing repeats after a restart.
+        self.store.set("meal_reminder_history", (history + [key])[-128:])
+        self.meals.mark_sent(key)
+        text = random.choice(MEAL_TEXT[key.rsplit("@", 1)[1]])
+        self.interact(); self.state.react("happy", time.monotonic(), 5)
+        self.say(text, 10)
+        if self.tray.isVisible():
+            self.tray.showMessage(self.store.get("cat_name", "猫猫"), text.splitlines()[0], QSystemTrayIcon.MessageIcon.Information, 8000)
 
     def weather_reaction(self, message):
         self.interact()
@@ -284,18 +325,22 @@ class Companion(QObject):
         if birthday_due(today, self.store.get("birthday_year")):
             self.birthday()
 
-    def birthday(self, first_adoption=False):
-        if self.celebration: self.celebration.raise_(); return
-        if self.onboarding_pending: return
-        self.reopen_after_celebration = self.panel.isVisible() or first_adoption
+    def birthday(self, reopen=False):
+        # Guard the entry point itself: onboarding and future callers cannot
+        # accidentally bypass the date or the annual persisted celebration flag.
+        if self.onboarding_pending or self.closing: return False
+        today = date.today()
+        if not birthday_due(today, self.store.get("birthday_year")): return False
+        if self.celebration: self.celebration.raise_(); return True
+        self.reopen_after_celebration = self.panel.isVisible() or reopen
         self.panel.hide(); self.bubble.hide(); self.pet.hide()
         self.state.reading = False
         self.interact(); self.state.react("birthday",time.monotonic(),14)
         self.celebration = Celebration(self.screen().availableGeometry(), self.sprites.get("birthday"),
                                        self.birthday_closed)
         self.celebration.show(); self.celebration.raise_(); self.celebration.activateWindow()
-        if (date.today().month, date.today().day) == (10,18):
-            self.store.set("birthday_year",date.today().year)
+        self.store.set("birthday_year", today.year)
+        return True
 
     def birthday_closed(self):
         self.celebration = None; self.interact(); self.state.reaction_until = 0
@@ -317,16 +362,13 @@ class Companion(QObject):
         menu = QMenu(); menu.setStyleSheet("QMenu {background:#f5faff; color:#365974; padding:8px;} QMenu::item {padding:7px 18px;} QMenu::item:selected {background:#dcecf7;}")
         menu.addAction("打开日程表", self.show_panel)
         menu.addAction("去底边散步", self.to_edge)
+        menu.addAction("喂食", self.feed_cat)
         menu.addAction("给猫猫改名", self.rename_cat)
         menu.addAction("现在睡一会儿", self.manual_sleep)
         menu.addSeparator()
         size_menu = menu.addMenu("猫猫大小")
         for name, size in (("小小只",135),("刚刚好",170),("大一点",205)):
             size_menu.addAction(name, lambda checked=False, s=size: self.resize_pet(s))
-        taskbar = menu.addAction("在任务栏上方散步")
-        taskbar.setCheckable(True); taskbar.setChecked(self.store.get("above_taskbar",False))
-        taskbar.toggled.connect(self.set_taskbar)
-        menu.aboutToShow.connect(lambda: taskbar.setChecked(self.store.get("above_taskbar",False)))
         menu.addSeparator()
         menu.addAction("打开本机数据文件夹",lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.data_dir))))
         menu.addAction("退出猫猫",self.quit)
@@ -344,10 +386,6 @@ class Companion(QObject):
         feet = self.pet.geometry().bottom()
         self.pet.set_size(size); self.pet.move(self.pet.x(), feet-self.pet.height()+1)
         self.store.set("cat_size",size); self.ensure_on_screen(); self.save_position()
-
-    def set_taskbar(self,value):
-        self.store.set("above_taskbar",value)
-        if self.state.mode == "edge": self.snap_edge()
 
     def rename_cat(self):
         if self.onboarding_pending or self.celebration: return

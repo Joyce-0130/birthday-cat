@@ -3,7 +3,7 @@ import random
 import time
 from pathlib import Path
 from PySide6.QtCore import Qt, QPoint, QRect, QRectF, Signal
-from PySide6.QtGui import QPixmap, QPainter, QColor, QFont, QRegion, QTransform, QFontMetrics, QPolygon, QPen
+from PySide6.QtGui import QPixmap, QPainter, QColor, QFont, QRegion, QTransform, QFontMetrics, QPolygon, QPen, QBitmap
 from PySide6.QtWidgets import QWidget, QApplication
 
 
@@ -21,16 +21,32 @@ class Sprites:
         self.originals = {}
         for name, rect in regions.items():
             pix = atlas.copy(*rect)
-            bounds = QRegion(pix.mask()).boundingRect()
+            # Ignore nearly invisible generated edge noise when anchoring feet.
+            # Dithered masks otherwise turn stray alpha into floating padding.
+            bounds = QRegion(QBitmap.fromImage(pix.toImage().createAlphaMask(Qt.ImageConversionFlag.ThresholdDither))).boundingRect()
             self.originals[name] = pix.copy(bounds)
-        expressions = QPixmap(str(folder / "expressions-v2.png"))
+        expressions = QPixmap(str(folder / "expressions-v3.png"))
         if expressions.isNull(): raise RuntimeError("缺少猫猫表情图集")
+        # Animate the generated face on ONE unchanged cat, rather than swapping
+        # separately drawn ears, head outlines, tails and bodies. The source
+        # patch contains the eyes/muzzle only, and is scaled uniformly.
+        self.expression_rect = QRect(30, 115, 188, 79)
         for i, name in enumerate(("happy", "surprised", "blink", "annoyed")):
-            # Four matching expressions, rather than mixing the old, larger drawings.
             left, top = (i % 2) * expressions.width() // 2, (i // 2) * expressions.height() // 2
-            right, bottom = ((i % 2)+1) * expressions.width() // 2, ((i // 2)+1) * expressions.height() // 2
-            pix = expressions.copy(left, top, right-left, bottom-top)
-            self.originals[name] = pix.copy(QRegion(pix.mask()).boundingRect())
+            face = expressions.copy(left + 94, top + 218, 310, 130)
+            face = face.scaledToWidth(self.expression_rect.width(), Qt.TransformationMode.FastTransformation)
+            pix = self.originals["idle"].copy()
+            painter = QPainter(pix)
+            painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, False)
+            painter.drawPixmap(self.expression_rect.topLeft(), face)
+            painter.end()
+            self.originals[name] = pix
+        # Measured head spans in the source atlas. Accessories, the cake and
+        # different poses are deliberately excluded from this scale reference.
+        self.head_widths = {"idle": 292, "reading": 290, "worried": 295,
+                            "birthday": 288, "sleep": 284,
+                            "walk0": 280, "walk1": 276, "walk2": 280}
+        self.head_widths.update({name: 292 for name in ("happy", "surprised", "blink", "annoyed")})
         self.resize(size)
 
     def resize(self, size):
@@ -40,12 +56,9 @@ class Sprites:
         self.body_height = round(size * self.originals["idle"].height() / self.originals["idle"].width())
         self.images = {}
         for name, pix in self.originals.items():
-            # One shared body box and foot anchor; only accessories extend above it.
-            height = self.body_height
-            if name in ("reading", "birthday"): height = round(height * 1.20)
-            elif name == "sleep": height = round(height * .62)
-            elif name.startswith("walk"): height = round(height * .94)
-            scaled = pix.scaled(size, height, Qt.AspectRatioMode.IgnoreAspectRatio, Qt.TransformationMode.FastTransformation)
+            scale = size / self.originals["idle"].width() * 292 / self.head_widths[name]
+            width = max(1, round(pix.width() * scale))
+            scaled = pix.scaledToWidth(width, Qt.TransformationMode.FastTransformation)
             self.images[name] = scaled
             self.images[name + "_right"] = scaled.transformed(QTransform().scale(-1, 1), Qt.TransformationMode.FastTransformation)
 
@@ -70,6 +83,7 @@ class PetWidget(QWidget):
         self.visual, self.phase, self.right = "idle", 0.0, False
         self.press_pos = None; self.dragging = False; self.last_mask = None
         self.flowers = []
+        self.snack_started = None
         self.setCursor(Qt.CursorShape.OpenHandCursor)
 
     def set_size(self, size):
@@ -99,6 +113,12 @@ class PetWidget(QWidget):
         self.flowers = self.flowers[-18:]
         self.update()
 
+    def snack(self):
+        """A short bowl/crumb animation; feeding never accumulates a score."""
+        self.snack_started = time.monotonic()
+        self.bloom()
+        self.update()
+
     def paintEvent(self, event):
         pix, x, y, name = self.frame()
         painter = QPainter(self); painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, False)
@@ -107,6 +127,25 @@ class PetWidget(QWidget):
         self.flowers = [flower for flower in self.flowers if now-flower[2]<2.3]
         key = (name, self.right, x, y, self.sprites.size, self.visual == "sleep")
         region = QRegion(pix.mask()).translated(x, y)
+        feeding = self.snack_started is not None and now - self.snack_started < 3.6
+        if feeding:
+            age = now - self.snack_started
+            bx, by = x + round(pix.width() * .16), self.height() - 18
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.fillRect(bx - 18, by, 36, 4, QColor("#477c9f"))
+            painter.fillRect(bx - 15, by + 4, 30, 8, QColor("#a8d6ee"))
+            painter.fillRect(bx - 10, by + 12, 20, 3, QColor("#477c9f"))
+            for j in range(3):
+                if age < 2.8 - j * .5:
+                    painter.fillRect(bx - 11 + j * 8, by - 4, 6, 4, QColor("#bd8856"))
+            # Pixel crumbs drift toward the mouth, without deforming the cat.
+            progress = (age * 1.5) % 1
+            cx = bx + int(progress * 15)
+            cy = by - 7 - int(progress * self.sprites.body_height * .42)
+            painter.fillRect(cx, cy, 4, 4, QColor("#bd8856"))
+            region |= QRegion(bx - 20, by - self.sprites.body_height, 50, self.sprites.body_height + 16)
+        elif self.snack_started is not None:
+            self.snack_started = None
         if self.visual == "sleep": region |= QRegion(self.width() - 82, y - 52, 78, 65)
         for side, level, born, color in self.flowers:
             age = now-born
@@ -120,9 +159,10 @@ class PetWidget(QWidget):
             center=QColor("#fff1b9"); center.setAlpha(c.alpha()); painter.setBrush(center)
             painter.drawRect(fx-2,fy-2,5,5)
             region |= QRegion(fx-8,fy-8,17,17)
-        if key != self.last_mask or self.flowers or getattr(self,"had_flowers",False):
+        if key != self.last_mask or self.flowers or getattr(self,"had_flowers",False) or feeding or getattr(self,"had_snack",False):
             self.setMask(region); self.last_mask=key
         self.had_flowers = bool(self.flowers)
+        self.had_snack = feeding
         if self.visual == "sleep":
             for i in range(3):
                 fraction = (self.phase * 0.45 + i / 3) % 1
@@ -164,16 +204,24 @@ class Bubble(QWidget):
         super().__init__(None, Qt.WindowType.Tool | Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
-        self.text = ""; self.setFixedSize(220, 82)
+        self.text = ""; self.lines = []; self.setFixedSize(220, 82)
 
     def set_text(self, text):
         self.text=text
-        self.text_font=QFont("Consolas" if text.isascii() else "Microsoft YaHei UI")
-        self.text_font.setPixelSize(15 if text.isascii() else 13)
-        metrics=QFontMetrics(self.text_font)
-        width=min(248, max(154, max((metrics.horizontalAdvance(line) for line in text.splitlines()), default=0)+36))
-        bounds=metrics.boundingRect(QRect(0,0,width-32,600), Qt.TextFlag.TextWordWrap, text)
-        self.setFixedSize(width,max(64,bounds.height()+42))
+        self.lines = []
+        for paragraph in text.splitlines() or [""]:
+            # Keep ASCII art monospaced even below a Chinese meal reminder.
+            font=QFont("Consolas" if paragraph.isascii() else "Microsoft YaHei UI")
+            font.setPixelSize(15 if paragraph.isascii() else 13)
+            metrics=QFontMetrics(font)
+            line=""
+            for character in paragraph:
+                if line and metrics.horizontalAdvance(line+character)>212:
+                    self.lines.append((line,font,metrics.height()+2)); line=""
+                line+=character
+            self.lines.append((line,font,metrics.height()+2))
+        width=min(248, max(154, max(QFontMetrics(font).horizontalAdvance(line) for line,font,_ in self.lines)+36))
+        self.setFixedSize(width,max(64,sum(height for _,_,height in self.lines)+36))
         self.update()
 
     def paintEvent(self, event):
@@ -185,8 +233,27 @@ class Bubble(QWidget):
                           QPoint(w//2+5,h+10),QPoint(w//2,h+10),QPoint(w//2,h),
                           QPoint(10,h),QPoint(10,h-6),QPoint(3,h-6),QPoint(3,6),QPoint(10,6)])
         p.setPen(QPen(QColor("#6994b3"),2)); p.setBrush(QColor("#f6fbff")); p.drawPolygon(polygon)
-        p.setPen(QColor("#365974")); p.setFont(getattr(self,"text_font",QFont("Consolas",11)))
-        p.drawText(QRect(14, 9, w-28, h-17), Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap, self.text)
+        p.setPen(QColor("#365974"))
+        y=max(8,(h-sum(height for _,_,height in self.lines))//2)
+        index = 0
+        while index < len(self.lines):
+            line,font,height = self.lines[index]
+            if line.isascii():
+                end = index + 1
+                while end < len(self.lines) and self.lines[end][0].isascii(): end += 1
+                block = self.lines[index:end]
+                block_width = max(QFontMetrics(f).horizontalAdvance(t) for t,f,_ in block)
+                left = (w-block_width)//2
+                for text,row_font,row_height in block:
+                    p.setFont(row_font)
+                    p.drawText(QRect(left,y,w-left-14,row_height), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,text)
+                    y += row_height
+                index = end
+            else:
+                p.setFont(font)
+                p.drawText(QRect(14,y,w-28,height), Qt.AlignmentFlag.AlignCenter,line)
+                y += height
+                index += 1
         p.end()
 
     def mousePressEvent(self, event):
