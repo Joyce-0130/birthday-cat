@@ -1,7 +1,7 @@
 from datetime import datetime
 
-from PySide6.QtCore import Qt, Signal, QDate, QDateTime, QTime, QPoint
-from PySide6.QtGui import QColor, QTextCharFormat, QFont
+from PySide6.QtCore import Qt, Signal, QDate, QDateTime, QTime, QPoint, QEvent
+from PySide6.QtGui import QColor, QTextCharFormat, QFont, QPainter, QPolygon
 from PySide6.QtWidgets import (
     QApplication, QWidget, QFrame, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
     QTabWidget, QStackedWidget, QLineEdit, QPlainTextEdit, QCheckBox,
@@ -25,7 +25,7 @@ QPushButton#primary { background: #5d91bf; color: white; font-weight: bold; }
 QPushButton#primary:hover { background: #477fae; }
 QPushButton#danger { color: #b45c6e; background: #f9e9ee; }
 QPushButton#quiet { background: transparent; color: #6389aa; padding: 4px; }
-QPushButton#selector { background: white; border: 1px solid #bfd5e9; text-align: left; }
+QPushButton#selector { background: white; border: 1px solid #bfd5e9; text-align: left; padding-right: 30px; }
 QTabWidget::pane { border: none; }
 QTabBar::tab { background: #eaf2fa; color: #708ba4; padding: 8px 18px; margin: 4px 5px 9px 0; border-radius: 8px; }
 QTabBar::tab:selected { background: #d6e8f8; color: #35658e; font-weight: bold; }
@@ -95,6 +95,29 @@ def show_popup(popup, anchor):
     popup.raise_()
 
 
+class PickerButton(QPushButton):
+    """A real painted disclosure indicator, independent of font glyphs."""
+    def __init__(self, slot):
+        super().__init__()
+        self.expanded = False
+        self.setObjectName("selector")
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
+        self.setMinimumHeight(self.fontMetrics().height()+16)
+        self.clicked.connect(slot)
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor("#527da1" if self.isEnabled() else "#a1b3c2"))
+        x, y = self.width()-17, self.height()//2
+        points = (QPoint(x-4,y+2),QPoint(x+4,y+2),QPoint(x,y-3)) if self.expanded else (QPoint(x-4,y-2),QPoint(x+4,y-2),QPoint(x,y+3))
+        painter.drawPolygon(QPolygon(points))
+        painter.end()
+
+
 class DeadlineSelector(QWidget):
     """Two click-only pickers. No deadline input accepts typed date/time text."""
 
@@ -106,8 +129,8 @@ class DeadlineSelector(QWidget):
         row = QHBoxLayout(self)
         row.setContentsMargins(0, 0, 0, 0)
         row.setSpacing(8)
-        self.date_button = button("", self.show_date, "selector")
-        self.time_button = button("", self.show_time, "selector")
+        self.date_button = PickerButton(self.show_date)
+        self.time_button = PickerButton(self.show_time)
         self.date_button.setAccessibleName("截止日期")
         self.time_button.setAccessibleName("截止时间，24 小时制")
         row.addWidget(self.date_button, 3)
@@ -146,11 +169,21 @@ class DeadlineSelector(QWidget):
         self.minutes.setAccessibleName("分钟，00 至 59")
         time_layout.addLayout(lists)
         time_layout.addWidget(button("确定", self.choose_time, "primary"))
+        self.date_popup.installEventFilter(self)
+        self.time_popup.installEventFilter(self)
         self.update_text()
 
     def update_text(self):
-        self.date_button.setText(self.value.date().toString("yyyy-MM-dd") + "  v")
-        self.time_button.setText(self.value.time().toString("HH:mm") + "  v")
+        self.date_button.setText(self.value.date().toString("yyyy-MM-dd"))
+        self.time_button.setText(self.value.time().toString("HH:mm"))
+
+    def eventFilter(self, obj, event):
+        if event.type() in (QEvent.Type.Show, QEvent.Type.Hide):
+            selector = self.date_button if obj is self.date_popup else self.time_button if obj is self.time_popup else None
+            if selector is not None:
+                selector.expanded = event.type() == QEvent.Type.Show
+                selector.update()
+        return super().eventFilter(obj, event)
 
     def dateTime(self):
         return QDateTime(self.value)

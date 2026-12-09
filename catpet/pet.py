@@ -25,12 +25,27 @@ class Sprites:
             # Dithered masks otherwise turn stray alpha into floating padding.
             bounds = QRegion(QBitmap.fromImage(pix.toImage().createAlphaMask(Qt.ImageConversionFlag.ThresholdDither))).boundingRect()
             self.originals[name] = pix.copy(bounds)
-        expressions = QPixmap(str(folder / "expressions-v3.png"))
+        expressions = QPixmap(str(folder / "expressions-v3.1.png"))
         if expressions.isNull(): raise RuntimeError("缺少猫猫表情图集")
         # Animate the generated face on ONE unchanged cat, rather than swapping
         # separately drawn ears, head outlines, tails and bodies. The source
         # patch contains the eyes/muzzle only, and is scaled uniformly.
         self.expression_rect = QRect(30, 115, 188, 79)
+        # The facial component contains no blush. Preserve the one canonical
+        # blush mask, including its pale edge pixels, during every expression.
+        base = self.originals["idle"].toImage()
+        self.cheek_region = QRegion()
+        for box in (QRect(15, 142, 62, 65), QRect(180, 142, 65, 65)):
+            for y in range(box.top(), box.bottom()+1):
+                start = None
+                for x in range(box.left(), box.right()+2):
+                    c = base.pixelColor(x, y)
+                    warm = x <= box.right() and c.red()>190 and c.green()>110 and c.red()-c.green()>5 and c.green()-c.blue()>3
+                    if warm and start is None: start = x
+                    elif not warm and start is not None:
+                        self.cheek_region |= QRegion(start,y,x-start,1)
+                        start = None
+        self.expression_clip = QRegion(self.expression_rect).subtracted(self.cheek_region)
         for i, name in enumerate(("happy", "surprised", "blink", "annoyed")):
             left, top = (i % 2) * expressions.width() // 2, (i // 2) * expressions.height() // 2
             face = expressions.copy(left + 94, top + 218, 310, 130)
@@ -38,6 +53,7 @@ class Sprites:
             pix = self.originals["idle"].copy()
             painter = QPainter(pix)
             painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, False)
+            painter.setClipRegion(self.expression_clip)
             painter.drawPixmap(self.expression_rect.topLeft(), face)
             painter.end()
             self.originals[name] = pix

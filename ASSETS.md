@@ -1,4 +1,10 @@
-# v3 素材
+# v3.1 素材
+
+v3.1 最终提示词（内置工具）：
+
+> Precise cleanup of this existing transparent 2-column 2-row pixel cat sprite sheet. Keep all four cats in EXACTLY the same position, size, shapes and eye/mouth locations as the input. Keep the happy, surprised, closed-eye, half-lidded expressions. Keep teal eyes and the existing upper-left white highlights unchanged. CHANGE ONLY THIS: remove ALL peach/orange blush patches from the cheeks on every one of the four faces. Replace those blush pixels with the underlying opaque white muzzle fur, or opaque gray fur if above the muzzle boundary, so there is no peach or pink anywhere on the face. Ear interiors must stay pink. This is a facial animation component sheet: the program will separately preserve the original cat's own fixed cheek patches. Do not add any blush, outlines around cheek regions, tears, whiskers or decorations. Do not change eyes, mouth, ears, body, spacing, grid layout, pose, stripe placement or proportions. No labels or text. Preserve genuine transparent background and opaque white cat fur. Output the same arrangement and framing as input, with clean square pixel art.
+
+v3.1 使用内置 imagegen 将表情组件中的腮红移除，保存为 `assets/expressions-v3.1.png`。程序保留原 idle 素材腮红的固定像素遮罩，脸部组件不能覆盖它；其余耳朵、身体和等比缩放保持一致。旧 `expressions-v3.png` 不随本版打包。下方保留历史修正记录。
 
 使用内置 imagegen 统一补充表情；未使用需要 API key 的 CLI。
 

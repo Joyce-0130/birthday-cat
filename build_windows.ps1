@@ -8,7 +8,7 @@ $catPython = Join-Path $PSScriptRoot '.venv/Scripts/python.exe'
 & $catPython -m pip install -r requirements.txt pyinstaller
 if ($LASTEXITCODE -ne 0) { throw 'Dependency installation failed.' }
 $catAtlas = (Join-Path $PSScriptRoot 'assets/atlas.png') + ';assets'
-$catExpressions = (Join-Path $PSScriptRoot 'assets/expressions-v3.png') + ';assets'
+$catExpressions = (Join-Path $PSScriptRoot 'assets/expressions-v3.1.png') + ';assets'
 $catIcon = Join-Path $PSScriptRoot 'assets/app.ico'
 & $catPython -m PyInstaller --noconfirm --clean --windowed --onedir --name CatCompanion --icon $catIcon --add-data $catAtlas --add-data $catExpressions --distpath Windows --workpath build --specpath build main.py
 if ($LASTEXITCODE -ne 0) { throw 'Build failed.' }
